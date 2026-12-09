@@ -19,3 +19,6 @@ android/local.properties
 android/app/src/main/jniLibs/
 *.jks
 *.keystore
+*.BACKUP-KEEP-SAFE.txt
+*.base64.txt
+/*.aab
