@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist Warm Amber Shield + Lock -->
+    <path
+        android:fillColor="#D97757"
+        android:pathData="M54,22 L78,31 L78,53 C78,68 67,80 54,86 C41,80 30,68 30,53 L30,31 Z" />
+    <path
+        android:fillColor="#111113"
+        android:pathData="M45,50 L63,50 L63,66 L45,66 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#111113"
+        android:strokeWidth="4"
+        android:pathData="M48,50 L48,44 C48,40.7 50.7,38 54,38 C57.3,38 60,40.7 60,44 L60,50" />
+</vector>

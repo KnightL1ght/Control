@@ -11,7 +11,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$component = "com.control.app/.admin.ControlDeviceAdminReceiver"
+$component = "io.github.knightl1ght.control/com.control.app.admin.ControlDeviceAdminReceiver"
 
 if (-not (Get-Command adb -ErrorAction SilentlyContinue)) {
     Write-Error "adb not found in PATH. Install Android Platform-Tools first."

@@ -14,7 +14,9 @@
     <application
         android:allowBackup="false"
         android:directBootAware="true"
+        android:icon="@mipmap/ic_launcher"
         android:label="Control"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Control">
 

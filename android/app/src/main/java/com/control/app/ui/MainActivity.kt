@@ -3,6 +3,7 @@ package com.control.app.ui
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
 import android.os.Handler
@@ -63,8 +64,11 @@ class MainActivity : AppCompatActivity() {
         NativeEngine.ensureInitialized(this)
         ControlWatchdogService.start(this)
 
+        findViewById<TextView>(R.id.tvSubtitle).setOnClickListener {
+            openPrivacyPolicy()
+        }
         findViewById<Button>(R.id.btnOpenAccessibility).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            showAccessibilityProminentDisclosure()
         }
         findViewById<Button>(R.id.btnEnableVpn).setOnClickListener {
             val prepareIntent = VpnService.prepare(this)
@@ -134,6 +138,38 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         uiHandler.removeCallbacks(refreshRunnable)
         super.onPause()
+    }
+
+    private fun openPrivacyPolicy() {
+        val intent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://github.com/KnightL1ght/Control/blob/main/PRIVACY.md"),
+        )
+        runCatching { startActivity(intent) }
+    }
+
+    /**
+     * Google Play Accessibility API Policy requires a clear Prominent Disclosure before
+     * sending the user to Android Accessibility Settings.
+     */
+    private fun showAccessibilityProminentDisclosure() {
+        val msg = "Control uses Android's AccessibilityService API exclusively to:\n\n" +
+            "• Detect when a user-blocked app is opened so Control can return you to Home.\n" +
+            "• Read the active browser address bar URL/title to enforce your blocked websites, keywords, and keyword exceptions.\n" +
+            "• Prevent disabling Control in Android Settings while an active lockout timer is running.\n\n" +
+            "100% On-Device Privacy: Control never collects, logs, sells, or transmits your browsing history, screen content, or app usage off your device."
+
+        AlertDialog.Builder(this)
+            .setTitle("Accessibility Service Disclosure")
+            .setMessage(msg)
+            .setPositiveButton("Accept & Open Settings") { _, _ ->
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            .setNeutralButton("Privacy Policy") { _, _ ->
+                openPrivacyPolicy()
+            }
+            .setNegativeButton("Decline", null)
+            .show()
     }
 
     private fun startLocalVpn() {

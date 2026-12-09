@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-COMPONENT="com.control.app/.admin.ControlDeviceAdminReceiver"
+COMPONENT="io.github.knightl1ght.control/com.control.app.admin.ControlDeviceAdminReceiver"
 
 if ! command -v adb >/dev/null 2>&1; then
     echo "adb not found in PATH. Install Android Platform-Tools first." >&2

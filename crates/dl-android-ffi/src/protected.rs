@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 /// Critical Android system & emergency packages that Control must NEVER block or suspend.
 pub const PROTECTED_ANDROID_PACKAGES: &[&str] = &[
+    "io.github.knightl1ght.control",
     "com.control.app",
     "android",
     "com.android.systemui",
@@ -72,7 +73,8 @@ pub fn is_settings_tamper_screen(pkg: &str, screen_text: &str, is_locked: bool) 
     }
 
     let text_l = screen_text.to_lowercase();
-    let mentions_control = text_l.contains("com.control.app")
+    let mentions_control = text_l.contains("io.github.knightl1ght.control")
+        || text_l.contains("com.control.app")
         || text_l.contains("control lockout")
         || (text_l.contains("control")
             && (text_l.contains("force stop")
@@ -106,7 +108,8 @@ pub fn url_or_text_blocked(
     let lower = trimmed.to_lowercase();
 
     // Self-protection: never block Control's own UI / localhost
-    if lower.contains("com.control.app")
+    if lower.contains("io.github.knightl1ght.control")
+        || lower.contains("com.control.app")
         || lower.contains("127.0.0.1:47821")
         || lower.contains("localhost:47821")
     {
