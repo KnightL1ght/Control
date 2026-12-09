@@ -377,7 +377,7 @@
           <div class="section-head">
             <div>
               <h2>Community GitHub Blocklists</h2>
-              <p class="subtitle">Auto-updating open-source lists (hosts, Adblock, domains &amp; Control keywords). Fail-closed if offline.</p>
+              <p class="subtitle">Checks GitHub lists in the background, but NEVER activates changes automatically — inspect every diff before applying. Essential sites (Google, Microsoft, GitHub, banking/auth) are automatically filtered out.</p>
             </div>
           </div>
 
@@ -416,12 +416,12 @@
 
               <label class="switch-row">
                 <span class="switch">
-                  <input id="rlAlwaysOn" type="checkbox" checked />
+                  <input id="rlAlwaysOn" type="checkbox" />
                   <span class="slider"></span>
                 </span>
                 <span class="switch-copy">
                   <strong>Always-On (24/7 Indefinite ∞)</strong>
-                  <small>Enforces this community list continuously and cannot be deleted or disabled once active.</small>
+                  <small>Leave off to test safely first. When on, enforces this list continuously once you approve its preview.</small>
                 </span>
               </label>
 
@@ -436,7 +436,7 @@
                 </span>
               </label>
 
-              <button id="btnAddRemoteList" class="btn btn-primary full">Subscribe &amp; Sync Now</button>
+              <button id="btnAddRemoteList" class="btn btn-primary full">Subscribe &amp; Fetch Preview</button>
             </div>
 
             <div class="card">

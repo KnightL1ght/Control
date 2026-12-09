@@ -18,8 +18,10 @@ pub use engine::{
 pub use immutability::{apply_mutation, MutationError, StateCommand};
 pub use model::*;
 pub use remote_lists::{
-    compute_list_sha256, normalize_github_raw_url, parse_community_list, CachedRemoteList,
-    RemoteListCache, RemoteListSubscription,
+    compute_list_sha256, compute_pending_diff, is_protected_remote_domain,
+    is_protected_remote_keyword, merge_monotonic_union, normalize_github_raw_url,
+    parse_community_list, parse_community_list_safe, CachedRemoteList, ParsedCommunityList,
+    PendingRemoteUpdate, RemoteListCache, RemoteListSubscription,
 };
 pub use store::{StateStore, StoreError};
 pub use usage::UsageTracker;

@@ -627,6 +627,7 @@ fn github_community_list_url_parser_and_immutability_work() {
         domain_count: parsed.domains.len(),
         keyword_count: parsed.keywords.len(),
         content_sha256: None,
+        pending_update: None,
     };
 
     let ctx = ctx_on(2026, 12, 9, 600);
@@ -788,4 +789,68 @@ fn security_input_validation_blocks_injection_and_ssrf() {
             bad
         );
     }
+}
+
+#[test]
+fn remote_list_anti_brick_filter_and_staged_diff_work() {
+    use dl_core::{
+        compute_list_sha256, compute_pending_diff, merge_monotonic_union,
+        parse_community_list_safe, RemoteListCache,
+    };
+
+    // Upstream list vandalized with essential sites & broad/short keywords
+    let vandalized = "\
+        0.0.0.0 google.com\n\
+        0.0.0.0 mail.google.com\n\
+        0.0.0.0 github.com\n\
+        0.0.0.0 windowsupdate.com\n\
+        0.0.0.0 paypal.com\n\
+        0.0.0.0 badsite.example\n\
+        kw:bank\n\
+        kw:login\n\
+        kw:abc\n\
+        kw:gambling\n";
+
+    let parsed = parse_community_list_safe(vandalized);
+    assert_eq!(parsed.list.domains, vec!["badsite.example"]);
+    assert_eq!(parsed.list.keywords, vec!["gambling"]);
+    assert_eq!(parsed.skipped_protected_count, 8);
+    assert!(parsed.skipped_protected_sample.contains(&"google.com".to_string()));
+    assert!(parsed.skipped_protected_sample.contains(&"kw:bank".to_string()));
+
+    // Diff staging between existing active list and newly fetched list
+    let active = dl_core::CachedRemoteList {
+        domains: vec!["oldbad.example".into()],
+        keywords: vec!["shorts".into()],
+    };
+    let sha = compute_list_sha256(&parsed.list);
+    let diff = compute_pending_diff(Some(&active), &parsed, 1_700_000_000, None, sha.clone());
+    assert!(!diff.is_initial);
+    assert_eq!(diff.added_domains_count, 1);
+    assert_eq!(diff.removed_domains_count, 1);
+    assert_eq!(diff.added_keywords_count, 1);
+    assert_eq!(diff.removed_keywords_count, 1);
+    assert_eq!(diff.added_domains_sample, vec!["badsite.example"]);
+    assert_eq!(diff.added_keywords_sample, vec!["gambling"]);
+    assert_eq!(diff.skipped_protected_count, 8);
+
+    // Monotonic union while locked preserves existing blocked entries even if upstream removed them
+    let merged = merge_monotonic_union(&active, &parsed.list);
+    assert!(merged.domains.contains(&"oldbad.example".to_string()));
+    assert!(merged.domains.contains(&"badsite.example".to_string()));
+    assert!(merged.keywords.contains(&"shorts".to_string()));
+    assert!(merged.keywords.contains(&"gambling".to_string()));
+
+    // Pending cache file stays completely isolated from active cache file
+    let tmp = std::env::temp_dir().join(format!("ctrl_pending_test_{}", Uuid::new_v4()));
+    let cache = RemoteListCache::new(&tmp).unwrap();
+    let id = Uuid::new_v4();
+    let active_sha = cache.save(id, &active).unwrap();
+    let pending_sha = cache.save_pending(id, &parsed.list).unwrap();
+    assert_eq!(cache.load(id, Some(&active_sha)).unwrap(), active);
+    assert_eq!(cache.load_pending(id, Some(&pending_sha)).unwrap(), parsed.list);
+    cache.remove_pending(id);
+    assert!(cache.load_pending(id, None).is_none());
+    assert_eq!(cache.load(id, Some(&active_sha)).unwrap(), active);
+    let _ = std::fs::remove_dir_all(&tmp);
 }

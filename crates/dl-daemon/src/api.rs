@@ -478,7 +478,7 @@ struct RemoteListReq {
     url: String,
     #[serde(default = "default_true")]
     enabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     always_on: bool,
     #[serde(default)]
     hardcore: bool,
@@ -889,6 +889,7 @@ fn handle_request(
                     domain_count: 0,
                     keyword_count: 0,
                     content_sha256: None,
+                    pending_update: None,
                 };
                 let mut rt = runtime.lock().unwrap();
                 match rt.mutate(StateCommand::AddRemoteList(sub)) {
@@ -912,6 +913,44 @@ fn handle_request(
             }
             Err(e) => err_response(400, "BAD_REQUEST", e),
         },
+        (Method::Post, path) if path.starts_with("/api/lists/") && path.ends_with("/approve") => {
+            let id_str = path
+                .trim_start_matches("/api/lists/")
+                .trim_end_matches("/approve");
+            match Uuid::parse_str(id_str) {
+                Ok(id) => {
+                    let mut rt = runtime.lock().unwrap();
+                    match rt.approve_remote_update(id) {
+                        Ok(sum) => json_response(
+                            200,
+                            &serde_json::json!({
+                                "ok": true,
+                                "status": sum.status,
+                                "domain_count": sum.domain_count,
+                                "keyword_count": sum.keyword_count,
+                            }),
+                        ),
+                        Err(e) => err_response(400, "APPROVE_FAILED", e),
+                    }
+                }
+                Err(_) => err_response(400, "BAD_REQUEST", "Invalid UUID"),
+            }
+        }
+        (Method::Post, path) if path.starts_with("/api/lists/") && path.ends_with("/reject") => {
+            let id_str = path
+                .trim_start_matches("/api/lists/")
+                .trim_end_matches("/reject");
+            match Uuid::parse_str(id_str) {
+                Ok(id) => {
+                    let mut rt = runtime.lock().unwrap();
+                    match rt.reject_remote_update(id) {
+                        Ok(()) => json_response(200, &serde_json::json!({ "ok": true })),
+                        Err(e) => err_response(400, "REJECT_FAILED", e),
+                    }
+                }
+                Err(_) => err_response(400, "BAD_REQUEST", "Invalid UUID"),
+            }
+        }
         (Method::Post, path) if path.starts_with("/api/lists/") && path.ends_with("/sync") => {
             let id_str = path
                 .trim_start_matches("/api/lists/")
@@ -970,6 +1009,7 @@ fn handle_request(
                         domain_count: existing.as_ref().map(|e| e.domain_count).unwrap_or(0),
                         keyword_count: existing.as_ref().map(|e| e.keyword_count).unwrap_or(0),
                         content_sha256: existing.as_ref().and_then(|e| e.content_sha256.clone()),
+                        pending_update: existing.as_ref().and_then(|e| e.pending_update.clone()),
                     };
                     match rt.mutate(StateCommand::UpdateRemoteList(sub)) {
                         Ok(()) => json_response(200, &serde_json::json!({ "ok": true })),

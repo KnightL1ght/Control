@@ -441,6 +441,38 @@ function renderState(st) {
       const errHtml = r.last_error
         ? `<div class="rule-sub" style="color:var(--danger)">Last sync error: ${escapeHtml(r.last_error)} (cached list preserved)</div>`
         : "";
+      let pendingHtml = "";
+      if (r.pending_update) {
+        const p = r.pending_update;
+        const headLabel = p.is_initial
+          ? "Initial Preview — Awaiting Approval (Not Active Yet)"
+          : "Pending Upstream Update — Review Diff Before Applying";
+        const warnHtml = p.skipped_protected_count > 0
+          ? `<div class="pending-warn">⚠ Blocked ${p.skipped_protected_count} essential site(s)/keyword(s) from upstream (${escapeHtml((p.skipped_protected_sample || []).join(", "))}) — this list may be vandalized!</div>`
+          : "";
+        const samplePills = [
+          ...(p.added_domains_sample || []).map(d => `<span class="pill">+${escapeHtml(d)}</span>`),
+          ...(p.added_keywords_sample || []).map(k => `<span class="pill pill-kw">+kw:${escapeHtml(k)}</span>`)
+        ].join("");
+        const moreCount = (p.added_domains_count - (p.added_domains_sample || []).length) +
+          (p.added_keywords_count - (p.added_keywords_sample || []).length);
+        const moreHtml = moreCount > 0 ? `<span class="pill">+${moreCount.toLocaleString()} more…</span>` : "";
+        pendingHtml = `
+          <div class="pending-box">
+            <div class="pending-box-head">
+              <span>${headLabel}</span>
+              <span>+${(p.added_domains_count || 0).toLocaleString()} dom / +${(p.added_keywords_count || 0).toLocaleString()} kw</span>
+            </div>
+            <div class="rule-sub">Total after approval: ${(p.total_domains || 0).toLocaleString()} domains, ${(p.total_keywords || 0).toLocaleString()} keywords (${p.removed_domains_count || 0} domains removed upstream)</div>
+            ${warnHtml}
+            ${samplePills ? `<div class="pending-preview">${samplePills}${moreHtml}</div>` : ""}
+            <div class="pending-actions">
+              <button class="btn btn-primary btn-sm" type="button" data-approve-list="${r.id}">Approve &amp; Apply</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-reject-list="${r.id}">Reject Update</button>
+            </div>
+          </div>
+        `;
+      }
       const div = document.createElement("div");
       div.className = "rule-card";
       div.innerHTML = `
@@ -450,7 +482,7 @@ function renderState(st) {
             ${r.always_on ? '<span class="pill pill-indef">ALWAYS ∞</span>' : '<span class="pill pill-repeat">With Locks</span>'}
           </div>
           <div style="display:flex;gap:6px">
-            <button class="btn btn-ghost btn-sm" data-sync-list="${r.id}">Sync Now</button>
+            <button class="btn btn-ghost btn-sm" data-sync-list="${r.id}">Check Updates</button>
             <button class="btn btn-ghost btn-sm" data-del-list="${r.id}">Delete</button>
           </div>
         </div>
@@ -458,23 +490,52 @@ function renderState(st) {
         <div class="rule-sub">${syncedStr} · Every ${r.sync_interval_hours}h</div>
         ${errHtml}
         <div class="target-pills">
-          <span class="pill">${(r.domain_count || 0).toLocaleString()} domains</span>
-          <span class="pill pill-kw">${(r.keyword_count || 0).toLocaleString()} keywords</span>
+          <span class="pill">${(r.domain_count || 0).toLocaleString()} active domains</span>
+          <span class="pill pill-kw">${(r.keyword_count || 0).toLocaleString()} active keywords</span>
         </div>
+        ${pendingHtml}
       `;
       rlWrap.appendChild(div);
     }
     rlWrap.querySelectorAll("[data-sync-list]").forEach(btn => {
       btn.onclick = async () => {
         btn.disabled = true;
-        btn.textContent = "Syncing...";
+        btn.textContent = "Checking...";
         try {
           const res = await api("POST", `/api/lists/${btn.dataset.syncList}/sync`);
-          showToast(`Synced (${(res.domain_count || 0).toLocaleString()} domains, ${(res.keyword_count || 0).toLocaleString()} keywords).`);
+          if (res.status === "pending_review") {
+            showToast("Update staged for review — inspect the diff and click Approve & Apply.");
+          } else {
+            showToast("List is already up to date.");
+          }
           refreshAll(true);
         } finally {
           btn.disabled = false;
-          btn.textContent = "Sync Now";
+          btn.textContent = "Check Updates";
+        }
+      };
+    });
+    rlWrap.querySelectorAll("[data-approve-list]").forEach(btn => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const res = await api("POST", `/api/lists/${btn.dataset.approveList}/approve`);
+          showToast(`Approved & active (${(res.domain_count || 0).toLocaleString()} domains, ${(res.keyword_count || 0).toLocaleString()} keywords).`);
+          refreshAll(true);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    });
+    rlWrap.querySelectorAll("[data-reject-list]").forEach(btn => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          await api("POST", `/api/lists/${btn.dataset.rejectList}/reject`);
+          showToast("Pending update rejected — active list unchanged.");
+          refreshAll(true);
+        } finally {
+          btn.disabled = false;
         }
       };
     });

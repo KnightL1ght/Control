@@ -1,6 +1,7 @@
 use chrono::{Local, Utc};
 use dl_core::{
-    apply_mutation, evaluate_with_remote, parse_community_list, prune_expired_instant_locks,
+    apply_mutation, compute_list_sha256, compute_pending_diff, evaluate_with_remote,
+    merge_monotonic_union, parse_community_list_safe, prune_expired_instant_locks,
     tick_instant_locks, AppState, AuditKind, BackendHealth, CachedRemoteList, ClockGuard,
     EnforcementSnapshot, EnforcerBackend, LocalTimeContext, MutationError, RemoteListCache,
     StateCommand, StateStore, UsageTracker,
@@ -250,11 +251,14 @@ impl DaemonRuntime {
                 })
             }
             Ok(RemoteFetchData::Updated { body, etag }) => {
-                let parsed = parse_community_list(&body);
+                let parsed = parse_community_list_safe(&body);
                 let prev_non_empty = self.state.remote_lists[idx].domain_count > 0
                     || self.state.remote_lists[idx].keyword_count > 0;
                 // Fail-closed guard: never wipe an active list if upstream returns empty
-                if parsed.domains.is_empty() && parsed.keywords.is_empty() && prev_non_empty {
+                if parsed.list.domains.is_empty()
+                    && parsed.list.keywords.is_empty()
+                    && prev_non_empty
+                {
                     let msg = "Upstream list returned 0 entries; keeping cached list (fail-closed)"
                         .to_string();
                     self.state.remote_lists[idx].last_error = Some(msg.clone());
@@ -262,43 +266,53 @@ impl DaemonRuntime {
                     return Err(msg);
                 }
 
-                let sha = self
+                let sha = compute_list_sha256(&parsed.list);
+                let dom_c = parsed.list.domains.len();
+                let kw_c = parsed.list.keywords.len();
+
+                // Already identical to active approved list -> clear any stale pending state
+                if self.state.remote_lists[idx].content_sha256.as_deref() == Some(sha.as_str()) {
+                    self.remote_cache.remove_pending(id);
+                    self.state.remote_lists[idx].pending_update = None;
+                    self.state.remote_lists[idx].last_sync_utc = Some(now);
+                    self.state.remote_lists[idx].last_error = None;
+                    let _ = self.persist_now();
+                    return Ok(SyncSummary {
+                        domain_count: dom_c,
+                        keyword_count: kw_c,
+                        status: "up_to_date",
+                    });
+                }
+
+                // NEVER auto-apply upstream changes blindly: stage to <id>.pending.json for user diff-review!
+                let pending_sha = self
                     .remote_cache
-                    .save(id, &parsed)
-                    .map_err(|e| format!("Failed saving list cache: {}", e))?;
-                let dom_c = parsed.domains.len();
-                let kw_c = parsed.keywords.len();
-                self.remote_entries.insert(id, parsed);
+                    .save_pending(id, &parsed.list)
+                    .map_err(|e| format!("Failed saving staged list preview: {}", e))?;
+                let active_list = self.remote_entries.get(&id);
+                let diff = compute_pending_diff(active_list, &parsed, now, etag, pending_sha);
+                let added_d = diff.added_domains_count;
+                let added_k = diff.added_keywords_count;
+                let skipped = diff.skipped_protected_count;
 
                 let name = self.state.remote_lists[idx].name.clone();
-                self.state.remote_lists[idx].domain_count = dom_c;
-                self.state.remote_lists[idx].keyword_count = kw_c;
-                self.state.remote_lists[idx].content_sha256 = Some(sha);
-                self.state.remote_lists[idx].etag = etag;
+                self.state.remote_lists[idx].pending_update = Some(diff);
                 self.state.remote_lists[idx].last_sync_utc = Some(now);
                 self.state.remote_lists[idx].last_error = None;
                 self.state.push_audit(
                     now,
                     AuditKind::RemoteListSynced,
-                    format!("Synced '{}' ({} domains, {} keywords)", name, dom_c, kw_c),
+                    format!(
+                        "Staged pending update for '{}' (+{} domains, +{} keywords, {} protected stripped) — awaiting manual approval",
+                        name, added_d, added_k, skipped
+                    ),
                 );
-
-                let ctx = local_time_ctx();
-                self.snapshot = evaluate_with_remote(
-                    &self.state,
-                    self.effective_utc,
-                    &ctx,
-                    &self.remote_entries,
-                );
-                self.is_locked_flag
-                    .store(self.snapshot.is_locked, Ordering::SeqCst);
-                let _ = self.backend.apply(&self.snapshot);
                 let _ = self.persist_now();
 
                 Ok(SyncSummary {
                     domain_count: dom_c,
                     keyword_count: kw_c,
-                    status: "updated",
+                    status: "pending_review",
                 })
             }
             Err(err) => {
@@ -308,6 +322,100 @@ impl DaemonRuntime {
                 Err(err)
             }
         }
+    }
+
+    /// Explicitly approve & activate a staged GitHub list update after user review.
+    /// While locked, merges via monotonic union so an upstream update can never weaken active blocks.
+    pub fn approve_remote_update(&mut self, id: Uuid) -> Result<SyncSummary, String> {
+        let now = self.effective_utc;
+        let idx = self
+            .state
+            .remote_lists
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or_else(|| "Community list not found".to_string())?;
+        let pending = self.state.remote_lists[idx]
+            .pending_update
+            .clone()
+            .ok_or_else(|| "No pending update to approve for this list".to_string())?;
+
+        let incoming = self
+            .remote_cache
+            .load_pending(id, Some(&pending.content_sha256))
+            .ok_or_else(|| "Staged pending list missing or failed SHA-256 verification".to_string())?;
+
+        let final_list = if self.snapshot.is_locked {
+            if let Some(active) = self.remote_entries.get(&id) {
+                merge_monotonic_union(active, &incoming)
+            } else {
+                incoming
+            }
+        } else {
+            incoming
+        };
+
+        let sha = self
+            .remote_cache
+            .save(id, &final_list)
+            .map_err(|e| format!("Failed saving approved list: {}", e))?;
+        self.remote_cache.remove_pending(id);
+
+        let dom_c = final_list.domains.len();
+        let kw_c = final_list.keywords.len();
+        self.remote_entries.insert(id, final_list);
+
+        let name = self.state.remote_lists[idx].name.clone();
+        self.state.remote_lists[idx].domain_count = dom_c;
+        self.state.remote_lists[idx].keyword_count = kw_c;
+        self.state.remote_lists[idx].content_sha256 = Some(sha);
+        self.state.remote_lists[idx].etag = pending.etag;
+        self.state.remote_lists[idx].pending_update = None;
+        self.state.remote_lists[idx].last_error = None;
+        self.state.push_audit(
+            now,
+            AuditKind::RemoteListSynced,
+            format!("Approved update for '{}' ({} domains, {} keywords)", name, dom_c, kw_c),
+        );
+
+        let ctx = local_time_ctx();
+        self.snapshot = evaluate_with_remote(
+            &self.state,
+            self.effective_utc,
+            &ctx,
+            &self.remote_entries,
+        );
+        self.is_locked_flag
+            .store(self.snapshot.is_locked, Ordering::SeqCst);
+        let _ = self.backend.apply(&self.snapshot);
+        let _ = self.persist_now();
+
+        Ok(SyncSummary {
+            domain_count: dom_c,
+            keyword_count: kw_c,
+            status: "approved",
+        })
+    }
+
+    /// Reject a staged GitHub list update, keeping the currently active list completely unchanged.
+    /// Allowed even while locked because it preserves all active blocks (zero weakening).
+    pub fn reject_remote_update(&mut self, id: Uuid) -> Result<(), String> {
+        let now = self.effective_utc;
+        let idx = self
+            .state
+            .remote_lists
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or_else(|| "Community list not found".to_string())?;
+        self.remote_cache.remove_pending(id);
+        let name = self.state.remote_lists[idx].name.clone();
+        self.state.remote_lists[idx].pending_update = None;
+        self.state.push_audit(
+            now,
+            AuditKind::RemoteListSynced,
+            format!("Rejected pending upstream update for '{}' (active list kept)", name),
+        );
+        let _ = self.persist_now();
+        Ok(())
     }
 
     #[cfg(feature = "dev-bypass")]
