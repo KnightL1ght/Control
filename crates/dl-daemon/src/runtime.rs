@@ -476,10 +476,109 @@ pub fn fetch_remote_url(url: &str, etag: Option<&str>) -> Result<RemoteFetchData
             dl_win::http_fetch::FetchOutcome::NotModified => Ok(RemoteFetchData::NotModified),
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        fetch_remote_url_unix(url, etag)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = (url, etag);
-        Err("Remote HTTPS fetch not implemented on this OS yet".into())
+        Err("Remote HTTPS fetch not implemented on this OS".into())
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn fetch_remote_url_unix(url: &str, etag: Option<&str>) -> Result<RemoteFetchData, String> {
+    use std::net::{IpAddr, ToSocketAddrs};
+    use std::process::Command;
+
+    if !url.starts_with("https://") || url.contains(['\r', '\n', '\0']) {
+        return Err("Only clean https:// URLs are permitted".into());
+    }
+    let after = &url["https://".len()..];
+    let host_port = after.split('/').next().unwrap_or("");
+    let host = host_port.split(':').next().unwrap_or("");
+    if host.is_empty() || host.contains('@') {
+        return Err("Invalid HTTPS host".into());
+    }
+
+    // SSRF guard: pre-resolve DNS and reject private/loopback/link-local/CGNAT IPs
+    let addrs = (host, 443)
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed for {}: {}", host, e))?;
+    let mut has_public = false;
+    for sock in addrs {
+        let blocked = match sock.ip() {
+            IpAddr::V4(v4) => {
+                let o = v4.octets();
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_multicast()
+                    || (o[0] == 100 && (64..=127).contains(&o[1]))
+            }
+            IpAddr::V6(v6) => {
+                let seg0 = v6.segments()[0];
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (seg0 & 0xfe00) == 0xfc00
+                    || (seg0 & 0xffc0) == 0xfe80
+            }
+        };
+        if blocked {
+            return Err(format!("Blocked private/non-public IP for host {}", host));
+        }
+        has_public = true;
+    }
+    if !has_public {
+        return Err(format!("No public IP resolved for {}", host));
+    }
+
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.args([
+        "--silent",
+        "--show-error",
+        "--proto",
+        "=https",
+        "--max-redirs",
+        "0",
+        "--max-filesize",
+        "8388608",
+        "--max-time",
+        "15",
+        "--write-out",
+        "\nCONTROL_HTTP_STATUS:%{http_code}",
+    ]);
+    if let Some(tag) = etag {
+        if !tag.contains(['\r', '\n', '\0']) && tag.len() <= 256 {
+            cmd.args(["-H", &format!("If-None-Match: {}", tag)]);
+        }
+    }
+    cmd.arg(url);
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed invoking /usr/bin/curl: {}", e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "curl failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (body, code_str) = text
+        .rsplit_once("\nCONTROL_HTTP_STATUS:")
+        .ok_or_else(|| "Malformed curl status trailer".to_string())?;
+    let status: u16 = code_str.trim().parse().unwrap_or(0);
+    match status {
+        304 => Ok(RemoteFetchData::NotModified),
+        200 => Ok(RemoteFetchData::Updated {
+            body: body.to_string(),
+            etag: None,
+        }),
+        other => Err(format!("Upstream HTTP error {}", other)),
     }
 }
 
@@ -599,7 +698,15 @@ fn current_monotonic_ms() -> u64 {
     {
         dl_win::backend::monotonic_uptime_ms()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        dl_linux::backend::monotonic_uptime_ms()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dl_macos::backend::monotonic_uptime_ms()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         use std::sync::OnceLock;
         static START: OnceLock<Instant> = OnceLock::new();
@@ -619,7 +726,15 @@ fn query_ntp_platform() -> Option<i64> {
     {
         dl_win::dns_guard::query_ntp_utc()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        dl_linux::backend::query_ntp_utc()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dl_macos::backend::query_ntp_utc()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         None
     }

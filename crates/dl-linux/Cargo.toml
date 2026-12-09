@@ -1,0 +1,11 @@
+[package]
+name = "dl-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+dl-core = { path = "../dl-core" }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

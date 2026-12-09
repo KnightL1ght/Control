@@ -134,12 +134,33 @@ dependencies = [
  "anyhow",
  "chrono",
  "dl-core",
+ "dl-linux",
+ "dl-macos",
  "dl-win",
  "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "dl-linux"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dl-core",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "dl-macos"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dl-core",
+ "thiserror",
 ]
 
 [[package]]

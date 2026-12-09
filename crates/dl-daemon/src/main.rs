@@ -92,9 +92,37 @@ fn default_data_dir() -> PathBuf {
     {
         dl_win::installer::default_data_dir()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        dl_linux::installer::default_data_dir()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dl_macos::installer::default_data_dir()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         PathBuf::from("./dl-data")
+    }
+}
+
+fn platform_enforcer(data_dir: PathBuf) -> Box<dyn EnforcerBackend> {
+    #[cfg(windows)]
+    {
+        Box::new(dl_win::backend::WindowsEnforcer::new(data_dir))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Box::new(dl_linux::backend::LinuxEnforcer::new(data_dir))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(dl_macos::backend::MacOsEnforcer::new(data_dir))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = data_dir;
+        Box::new(MockEnforcer::new())
     }
 }
 
@@ -118,7 +146,10 @@ fn cmd_install() -> i32 {
     {
         match dl_win::installer::install_services() {
             Ok(()) => {
-                println!("Installed ControlSvc + ControlGuard. UI: http://127.0.0.1:{}", DEFAULT_PORT);
+                println!(
+                    "Installed ControlSvc + ControlGuard. UI: http://127.0.0.1:{}",
+                    DEFAULT_PORT
+                );
                 0
             }
             Err(e) => {
@@ -127,9 +158,41 @@ fn cmd_install() -> i32 {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
-        eprintln!("Windows service installer only supported on Windows.");
+        match dl_linux::installer::install_services() {
+            Ok(()) => {
+                println!(
+                    "Installed control.service + control-guard.service. UI: http://127.0.0.1:{}",
+                    DEFAULT_PORT
+                );
+                0
+            }
+            Err(e) => {
+                eprintln!("Install failed: {}", e);
+                1
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        match dl_macos::installer::install_services() {
+            Ok(()) => {
+                println!(
+                    "Installed com.control.daemon + com.control.guard LaunchDaemons. UI: http://127.0.0.1:{}",
+                    DEFAULT_PORT
+                );
+                0
+            }
+            Err(e) => {
+                eprintln!("Install failed: {}", e);
+                1
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        eprintln!("Service installer is not supported on this OS.");
         1
     }
 }
@@ -156,10 +219,36 @@ fn cmd_uninstall(args: &[String]) -> i32 {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        match dl_linux::installer::uninstall_services(&data_dir, force_dev) {
+            Ok(()) => {
+                println!("Uninstalled Control cleanly.");
+                0
+            }
+            Err(e) => {
+                eprintln!("Uninstall denied/failed: {}", e);
+                1
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        match dl_macos::installer::uninstall_services(&data_dir, force_dev) {
+            Ok(()) => {
+                println!("Uninstalled Control cleanly.");
+                0
+            }
+            Err(e) => {
+                eprintln!("Uninstall denied/failed: {}", e);
+                1
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = (data_dir, force_dev);
-        eprintln!("Windows service uninstaller only supported on Windows.");
+        eprintln!("Service uninstaller is not supported on this OS.");
         1
     }
 }
@@ -240,18 +329,97 @@ fn cmd_service(args: &[String]) -> i32 {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let role = args.first().map(|s| s.as_str()).unwrap_or("primary");
+        let data_dir = default_data_dir();
+        match role {
+            "primary" => {
+                let is_locked = Arc::new(AtomicBool::new(false));
+                let shutdown = Arc::new(AtomicBool::new(false));
+                let backend = platform_enforcer(data_dir.clone());
+                let rt = match runtime::DaemonRuntime::new(&data_dir, backend, is_locked) {
+                    Ok(rt) => Arc::new(Mutex::new(rt)),
+                    Err(e) => {
+                        error!("Primary daemon init failed: {}", e);
+                        return 1;
+                    }
+                };
+                let loop_handle = runtime::spawn_enforcement_loop(
+                    Arc::clone(&rt),
+                    Arc::clone(&shutdown),
+                    false,
+                    None,
+                );
+                if let Err(e) = api::serve_http(DEFAULT_PORT, rt, Arc::clone(&shutdown)) {
+                    error!("HTTP server error: {}", e);
+                    shutdown.store(true, Ordering::SeqCst);
+                    let _ = loop_handle.join();
+                    return 1;
+                }
+                let _ = loop_handle.join();
+                0
+            }
+            "watchdog" => {
+                loop {
+                    let locked = is_state_locked_on_disk(&data_dir);
+                    if locked {
+                        #[cfg(target_os = "linux")]
+                        {
+                            let active = std::process::Command::new("/usr/bin/systemctl")
+                                .args(["is-active", "--quiet", "control.service"])
+                                .status()
+                                .map(|s| s.success())
+                                .unwrap_or(false);
+                            if !active {
+                                let _ = std::process::Command::new("/usr/bin/systemctl")
+                                    .args(["start", "control.service"])
+                                    .status();
+                            }
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            let running = std::process::Command::new("/bin/launchctl")
+                                .args(["print", "system/com.control.daemon"])
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .status()
+                                .map(|s| s.success())
+                                .unwrap_or(false);
+                            if !running {
+                                let _ = std::process::Command::new("/bin/launchctl")
+                                    .args([
+                                        "bootstrap",
+                                        "system",
+                                        "/Library/LaunchDaemons/com.control.daemon.plist",
+                                    ])
+                                    .status();
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+            }
+            _ => {
+                eprintln!("Unknown service role: {}", role);
+                2
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = args;
-        eprintln!("Windows SCM mode only supported on Windows.");
+        eprintln!("Service mode not supported on this OS.");
         1
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn is_state_locked_on_disk(data_dir: &std::path::Path) -> bool {
     use chrono::{Local, Utc};
-    let salt = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "win-host".into());
+    let salt = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "local-host".into());
     if let Ok(store) = dl_core::StateStore::new(data_dir, &salt) {
         let now_utc = Utc::now().timestamp();
         if let Ok((state, _)) = store.load(now_utc) {
@@ -285,14 +453,7 @@ fn cmd_run(args: &[String]) -> i32 {
         info!("Starting in --dry-run mode (MockEnforcer)");
         Box::new(MockEnforcer::new())
     } else {
-        #[cfg(windows)]
-        {
-            Box::new(dl_win::backend::WindowsEnforcer::new(data_dir.clone()))
-        }
-        #[cfg(not(windows))]
-        {
-            Box::new(MockEnforcer::new())
-        }
+        platform_enforcer(data_dir.clone())
     };
 
     let is_locked = Arc::new(AtomicBool::new(false));
@@ -349,9 +510,17 @@ fn open_url_in_browser(url: &str) {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
-        let _ = url;
+        let _ = std::process::Command::new("/usr/bin/xdg-open")
+            .arg(url)
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("/usr/bin/open")
+            .arg(url)
+            .spawn();
     }
 }
 
@@ -365,6 +534,8 @@ fn resolve_writable_data_dir() -> PathBuf {
         }
     }
     let fallback = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("XDG_DATA_HOME"))
+        .or_else(|_| std::env::var("HOME").map(|h| format!("{}/.local/share", h)))
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir())
         .join("Control");
@@ -401,16 +572,7 @@ fn cmd_launch_ui(args: &[String]) -> i32 {
         open_url_in_browser(&url_clone);
     });
 
-    let backend: Box<dyn EnforcerBackend> = {
-        #[cfg(windows)]
-        {
-            Box::new(dl_win::backend::WindowsEnforcer::new(data_dir.clone()))
-        }
-        #[cfg(not(windows))]
-        {
-            Box::new(MockEnforcer::new())
-        }
-    };
+    let backend = platform_enforcer(data_dir.clone());
 
     let is_locked = Arc::new(AtomicBool::new(false));
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -605,16 +767,7 @@ fn cmd_dev_unlock(args: &[String]) -> i32 {
     let data_dir = parse_flag_value(args, "--data-dir")
         .map(PathBuf::from)
         .unwrap_or_else(default_data_dir);
-    let backend: Box<dyn EnforcerBackend> = {
-        #[cfg(windows)]
-        {
-            Box::new(dl_win::backend::WindowsEnforcer::new(data_dir.clone()))
-        }
-        #[cfg(not(windows))]
-        {
-            Box::new(MockEnforcer::new())
-        }
-    };
+    let backend = platform_enforcer(data_dir.clone());
     let is_locked = Arc::new(AtomicBool::new(false));
     match runtime::DaemonRuntime::new(&data_dir, backend, is_locked) {
         Ok(mut rt) => {

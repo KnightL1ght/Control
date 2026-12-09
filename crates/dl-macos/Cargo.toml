@@ -1,0 +1,10 @@
+[package]
+name = "dl-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+dl-core = { path = "../dl-core" }
+thiserror = { workspace = true }

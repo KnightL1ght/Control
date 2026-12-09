@@ -1,32 +1,42 @@
 # Control Architecture
 
 ## Workspace Crates
-- `crates/dl-core`: 100% OS-agnostic pure-Rust engine (state model, repeat/schedule/usage/instant/indefinite evaluator, GitHub community list parser & cache, one-way immutability gatekeeper, forward/backward clock-tamper guard, HMAC-SHA256 tamper-evident store, `EnforcerBackend` & `KernelDriverHook` traits). Designed for reuse across Windows, Linux, macOS, and mobile FFI.
-- `crates/dl-win`: Windows kernel-backed enforcer (`windows-sys`), implementing WFP filters, IFEO + process termination, managed `hosts` + DoH & `URLBlocklist` policy suppression, cross-browser window-title keyword guard, WinHTTP native HTTPS community list fetcher, SDDL DACL hardening, dual-service SCM watchdog, SNTP check, 1-click installer, and `KernelDriverHook` IOCTL bridge.
-- `crates/dl-daemon`: Single self-contained binary (`control.exe` / `Control.exe`) providing double-click launcher, CLI, Windows Service entrypoints, 500ms enforcement runtime loop, background GitHub list syncer, loopback-hardened REST API (`tiny_http`), and embedded offline Warm Obsidian / Alabaster Web UI (`include_str!`).
+- `crates/dl-core`: 100% OS-agnostic pure-Rust engine (state model, repeat/schedule/usage/instant/indefinite evaluator, mask-before-match keyword exception matcher, staged GitHub community list parser + anti-brick filter + diff cache, one-way immutability gatekeeper, forward/backward clock-tamper guard, HMAC-SHA256 tamper-evident store with symlink rejection, `EnforcerBackend` & `KernelDriverHook` traits).
+- `crates/dl-win`: Windows kernel-backed enforcer (`windows-sys`), implementing WFP filters, IFEO + PE `VERSIONINFO` reinstall/rename-proof process termination, searchable installed-app discovery, managed `hosts` + DoH & exception-aware `URLBlocklist` policy suppression, Windows UI Automation (`uia_tabs.rs`) silent active/background tab closing + cross-browser `window_guard.rs`, WinHTTP native HTTPS fetcher (SSRF-hardened, no redirects), SDDL process & service DACL hardening, dual-service SCM watchdog, SNTP check, 1-click installer, and `KernelDriverHook` IOCTL bridge.
+- `crates/dl-linux`: Linux root-backed enforcer implementing `systemd` dual-unit watchdog (`control.service` + `control-guard.service`), `nftables` (`inet control_lockout`) DoT/DoH + IPv4 firewall, `chattr +i` immutable `/etc/hosts` + Chromium/Edge/Brave/Firefox managed policy JSONs, `/proc` process scanner + `.desktop` searchable app picker, `/proc/uptime` monotonic clock + SNTP.
+- `crates/dl-macos`: macOS root-backed enforcer implementing `LaunchDaemon` dual-service watchdog (`com.control.daemon` + `com.control.guard`), `pf` anchor (`com.control.lockout`) firewall, `chflags schg` immutable `/etc/hosts` + `/Library/Managed Preferences` Chromium/Edge/Brave plists, `/Applications` searchable app picker, `ps`/`kill -9` process guard + SNTP.
+- `crates/dl-daemon`: Single self-contained binary (`control` / `Control.exe`) providing double-click launcher, CLI, OS service entrypoints, 500ms enforcement runtime loop, background GitHub list syncer, zero-clone `std::net::TcpListener` HTTP/1.1 API (256-bit `X-Control-Token`, strict `Host`/`Sec-Fetch-Site`/CSP, 32-conn cap), and embedded offline Warm Obsidian / Alabaster Web UI (`include_str!`).
 
 ## State Machine & One-Way Immutability
 All state mutations pass through `dl_core::immutability::apply_mutation(state, snapshot, now_utc, cmd)`:
 - When `snapshot.is_locked == true` (or target rule/list is active or `always_on`):
-  - **Denied (`LockedImmutable`):** delete/disable active rules or community lists, remove blocked apps/domains/keywords, add apps to active allowlist, shorten instant lock, weaken repeat pattern, shrink schedule window, raise daily usage limit, weaken hardcore flags, change community list URL, uninstall.
-  - **Allowed:** start new instant/indefinite lock, extend active instant lock, tighten active locks/schedules (add apps/domains/keywords), subscribe to new community lists, enable stricter hardcore flags.
+  - **Denied (`LockedImmutable`):** delete/disable active rules or community lists, remove blocked apps/domains/keywords, add keyword exceptions, add apps to active allowlist, shorten instant lock, weaken repeat pattern, shrink schedule window, raise daily usage limit, weaken hardcore flags, change community list URL, uninstall.
+  - **Allowed:** start new timer-first instant lock, extend or promote active instant lock to `∞ Indefinite`, tighten active locks/schedules (add apps/domains/keywords), remove keyword exceptions, subscribe to new community lists, approve/reject staged list diffs (monotonic union while locked), enable stricter hardcore flags.
 - No snooze/pause command exists in `StateCommand`.
 
-## GitHub Community Lists (`remote_lists.rs`, `http_fetch.rs`)
-- Subscriptions store lightweight metadata + `content_sha256` inside HMAC-signed `state.json`.
-- Parsed entries (`domains`, `keywords`) are cached separately in `<data_dir>/lists/<id>.json` so 50,000-domain lists (e.g. StevenBlack Porn) never bloat `state.json` or `/api/status` polling.
-- Fetches run off-thread over native Windows `winhttp.dll` (TLS 1.3, 10s timeout, 8 MB body cap, `If-None-Match` ETag support, HTTPS-only, loopback/RFC1918 rejected).
+## Staged GitHub Community Lists (`remote_lists.rs`, `http_fetch.rs`, `runtime.rs`)
+- Subscriptions store lightweight metadata + `content_sha256` inside HMAC-signed `state.json`; entries cache in `<data_dir>/lists/<id>.json`.
+- Every upstream sync stages to `<id>.pending.json`, strips essential domains (Google, Microsoft, GitHub, banking/auth) and short/broad keywords (`<4` chars or `bank`/`login`/etc.), and presents a diff preview in the UI for explicit manual Approve or Reject.
+- On Windows, fetches run over `winhttp.dll` (no redirects, DNS pre-resolution SSRF guard, 8 MB cap, CRLF-free `If-None-Match`). On Linux/macOS, fetches run over `/usr/bin/curl` with identical `--proto =https`, `--max-redirs 0`, `--max-filesize 8388608`, and Rust DNS pre-resolution SSRF checks.
 - **Fail-closed:** network failures or unexpected 0-entry upstream responses preserve existing cached entries.
 
 ## Clock-Manipulation Defense (`clock.rs`)
-Both backward and forward clock jumps are neutralized via persisted `high_water_utc`, monotonic uptime deltas (`GetTickCount64`), per-lock monotonic `remaining_secs`, and UDP/123 SNTP cross-checks.
+Both backward and forward clock jumps are neutralized via persisted `high_water_utc`, OS monotonic uptime deltas (`GetTickCount64` on Windows, `/proc/uptime` on Linux, `Instant` on macOS), per-lock monotonic `remaining_secs`, and UDP/123 SNTP cross-checks.
 
-## Windows Kernel-Backed Enforcement (`dl-win`)
-1. **WFP (`wfp.rs`):** Dedicated `PROVIDER_GUID` + high-weight `SUBLAYER_GUID` (`0xFFFF`) with `FWPM_FILTER_FLAG_PERSISTENT`. Blocks outbound DoT (853) and public DoH IPv4/443 endpoints plus optional strict resolved IPs (capped to 200 domains, never loopback/RFC1918).
-2. **DNS, Hosts & Website Keywords (`dns_guard.rs`, `window_guard.rs`):** Atomic marker-delimited `hosts` block (`0.0.0.0` + `::`), `DnsFlushResolverCache`, Chromium/Edge/Brave/Firefox DoH suppression, Chromium `URLBlocklist` keyword patterns (`*/*<kw>*`, `*?<kw>*`), and cross-browser `EnumWindows` title-keyword killer (`WM_CLOSE`, self-protected for Control UI).
-3. **Process & IFEO (`process.rs`, `protected.rs`):** Fast `CreateToolhelp32Snapshot` scan + `TerminateProcess` + `HKLM\...\Image File Execution Options\<exe>\Debugger` (tagged `ControlManaged=1`). Hardcoded `CRITICAL_PROTECTED_EXES` list prevents self-kill or OS bricking.
-4. **DACL Hardening (`security.rs`):** Restrictive SDDL on `ControlSvc`, `ControlGuard`, `%ProgramData%\Control`, and `hosts` while locked; cleanly restored when unlocked.
-5. **Dual Watchdog (`watchdog.rs`, `service.rs`):** `ControlSvc` and `ControlGuard` mutually monitor and restart/recreate each other while locked, backed by SCM `SC_ACTION_RESTART` failure actions. Service control handler returns `ERROR_ACCESS_DENIED` on `STOP`/`PAUSE` while locked.
+## Platform Enforcement Backends
+### Windows (`dl-win`)
+1. **WFP (`wfp.rs`):** Dedicated `PROVIDER_GUID` + high-weight `SUBLAYER_GUID` (`0xFFFF`) with `FWPM_FILTER_FLAG_PERSISTENT`.
+2. **DNS, Hosts, UIA Tabs & Keywords (`dns_guard.rs`, `uia_tabs.rs`, `window_guard.rs`):** Atomic marker-delimited `hosts` block, exception-aware Chromium `URLBlocklist`, silent UIA active+background tab close without closing the browser, plus cross-browser window-title guard.
+3. **Reinstall/Rename-Proof Process & IFEO (`process.rs`, `protected.rs`):** PE `VERSIONINFO` (`OriginalFilename`/`InternalName`/`ProductName`) matching + `TerminateProcess` + `ControlManaged=1` IFEO keys.
+4. **DACL Hardening & Peer Watchdog (`security.rs`, `watchdog.rs`, `service.rs`):** Kernel process DACL (`LOCKED_PROCESS_SDDL`) keeps Task Manager usable while preventing termination of `Control.exe`, paired with `ControlSvc` + `ControlGuard` (or standalone hidden `guardian`).
+5. **Future `.sys` Kernel Driver Protocol (`driver_hook.rs`):** `WindowsKernelDriverBridge` (`\\.\ControlDrv`) versioned IOCTLs ready for an EV-signed WDK minifilter / `ObRegisterCallbacks` driver.
 
-## Future `.sys` Kernel Driver Protocol (`driver_hook.rs`)
-`WindowsKernelDriverBridge` probes `\\.\ControlDrv` and exposes versioned `DeviceIoControl` codes (`IOCTL_DL_GET_VERSION`, `IOCTL_DL_SET_POLICY`, `IOCTL_DL_CLEAR_POLICY`) ready for a future EV-signed WDK minifilter / `ObRegisterCallbacks` driver.
+### Linux (`dl-linux`)
+1. **Firewall (`nftables`):** Dedicated `inet control_lockout` table blocking outbound DoT (853), public DoH IPv4/443 endpoints, and resolved blocked IPs (loopback/RFC1918 protected).
+2. **Hosts & Browser Policies:** Marker-delimited `/etc/hosts` locked with `chattr +i` while active, plus managed JSON policies for Chrome, Chromium, Brave, Edge, and Firefox.
+3. **Processes & Services:** `/proc` scanner + `SIGKILL` (`kill -9`), `.desktop` app discovery, and dual `systemd` services (`control.service` + `control-guard.service`).
+
+### macOS (`dl-macos`)
+1. **Firewall (`pf`):** Dedicated `/etc/pf.anchors/com.control.lockout` anchor loaded via `pfctl`.
+2. **Hosts & Browser Policies:** Marker-delimited `/etc/hosts` locked with `chflags schg` while active, plus `/Library/Managed Preferences` plists for Chrome, Edge, and Brave.
+3. **Processes & Services:** `ps`/`kill -9` process guard, `/Applications` `.app` bundle discovery, and dual `LaunchDaemons` (`com.control.daemon` + `com.control.guard`).

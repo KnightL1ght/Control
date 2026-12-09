@@ -16,9 +16,17 @@ dev-bypass = []
 anyhow = { workspace = true }
 chrono = { workspace = true }
 dl-core = { path = "../dl-core" }
-dl-win = { path = "../dl-win" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+dl-win = { path = "../dl-win" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dl-linux = { path = "../dl-linux" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dl-macos = { path = "../dl-macos" }
