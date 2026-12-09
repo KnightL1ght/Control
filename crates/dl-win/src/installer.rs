@@ -108,7 +108,11 @@ pub fn uninstall_services(data_dir: &Path, force_dev_override: bool) -> Result<(
     process::clear_all_ifeo(&mut BTreeSet::new());
     let _ = dns_guard::sync_hosts_file(&BTreeSet::new());
     let _ = dns_guard::sync_browser_doh_policies(false);
-    let _ = dns_guard::sync_browser_url_blocklist_policies(&BTreeSet::new(), &BTreeSet::new());
+    let _ = dns_guard::sync_browser_url_blocklist_policies(
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+    );
     let _ = dns_guard::sync_browser_url_allowlist_policies(&BTreeSet::new());
 
     Ok(())

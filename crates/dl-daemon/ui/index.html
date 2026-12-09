@@ -527,8 +527,12 @@
               <span class="card-tag">Allowlist</span>
             </div>
             <p class="subtitle" style="margin-bottom:14px">
-              Safe words excluded before keyword matching (e.g. <code>spornic</code> when blocking <code>porn</code>, or <code>class</code>/<code>assistant</code>/<code>password</code> when blocking <code>ass</code>). Masked safely so adding a blocked word next to an exception still blocks. Adding exceptions is blocked while locked.
+              Safe words excluded before keyword matching (e.g. <code>spornic</code> when blocking <code>porn</code>, or <code>class</code>/<code>assistant</code>/<code>password</code> when blocking <code>ass</code>). Masked safely so adding a blocked word next to an exception still blocks.
             </p>
+
+            <div id="exLockedBanner" class="pending-warn hidden" style="margin:0 0 12px">
+              🔒 Lockout active — adding new keyword exceptions is disabled until the lock ends (prevents bypassing active blocks). Unlock first (or wait for the timer) to add exceptions.
+            </div>
 
             <div class="field">
               <label>Quick Presets</label>

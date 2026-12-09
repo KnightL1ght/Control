@@ -15,8 +15,9 @@ use windows_sys::Win32::System::Registry::{
 };
 
 pub use crate::protected::{
-    build_browser_blocklist_patterns, build_browser_exception_patterns,
-    build_browser_keyword_patterns, is_protected_ipv4, splice_hosts_content,
+    build_browser_blocklist_patterns, build_browser_blocklist_patterns_with_exceptions,
+    build_browser_exception_patterns, build_browser_keyword_patterns, is_protected_ipv4,
+    splice_hosts_content,
 };
 
 const CHROMIUM_POLICY_KEYS: &[&str] = &[
@@ -190,8 +191,9 @@ const POLICY_STATE_KEY: &str = r"SOFTWARE\Control\PolicyState";
 pub fn sync_browser_url_blocklist_policies(
     domains: &BTreeSet<String>,
     keywords: &BTreeSet<String>,
+    exceptions: &BTreeSet<String>,
 ) -> Result<usize, String> {
-    let patterns = build_browser_blocklist_patterns(domains, keywords);
+    let patterns = build_browser_blocklist_patterns_with_exceptions(domains, keywords, exceptions);
     let legacy_marker_1 = to_wide("ControlManagedCount");
     let legacy_marker_2 = to_wide("DopamineLevelManagedCount");
     let state_key_w = to_wide(POLICY_STATE_KEY);

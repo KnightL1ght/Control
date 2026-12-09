@@ -100,16 +100,22 @@ impl AppTarget {
     }
 }
 
-/// Normalize a keyword exception word (trimmed, lowercase, min 3 chars, max 100 chars, no control chars).
+/// Normalize a keyword exception word (trimmed, lowercase, strips optional `kw:`/`*`, min 3 chars, max 100 chars, no control chars).
 pub fn normalize_exception(raw: &str) -> Option<String> {
     if raw.chars().any(|c| c.is_control()) {
         return None;
     }
-    let s = raw
+    let mut s = raw
         .trim()
         .trim_matches('"')
         .trim_matches('\'')
         .to_lowercase();
+    if let Some(rest) = s.strip_prefix("keyword:") {
+        s = rest.to_string();
+    } else if let Some(rest) = s.strip_prefix("kw:") {
+        s = rest.to_string();
+    }
+    s = s.trim().trim_matches('*').trim().to_string();
     let len = s.chars().count();
     if !(3..=100).contains(&len) {
         return None;

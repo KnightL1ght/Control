@@ -292,6 +292,17 @@ function renderStatus(st) {
   document.getElementById("hDriver").textContent = h.kernel_driver_present
     ? (h.kernel_driver_version || "Loaded")
     : "Standby (WFP)";
+
+  // Sync locked-state UI on Keyword Exceptions card so user immediately sees why adding is disabled while locked
+  const exBanner = document.getElementById("exLockedBanner");
+  if (exBanner) exBanner.classList.toggle("hidden", !snap.is_locked);
+  const exInp = document.getElementById("exInput");
+  const exBtn = document.getElementById("btnAddExceptions");
+  if (exInp) exInp.disabled = !!snap.is_locked;
+  if (exBtn) exBtn.disabled = !!snap.is_locked;
+  document.querySelectorAll(".ex-preset-btn").forEach(b => {
+    b.disabled = !!snap.is_locked;
+  });
 }
 
 function renderState(st) {
@@ -561,6 +572,8 @@ function renderState(st) {
   // Keyword exceptions
   const exWrap = document.getElementById("exceptionsList");
   const exs = st.keyword_exceptions || [];
+  const goExBtn = document.getElementById("btnGoExceptions");
+  if (goExBtn) goExBtn.textContent = `Keyword exceptions (${exs.length}) →`;
   if (!exs.length) {
     exWrap.innerHTML = `<span class="hint" style="margin-top:0">No keyword exceptions configured yet.</span>`;
   } else {
@@ -816,6 +829,12 @@ document.getElementById("btnAddExceptions").onclick = async () => {
   showToast(`Added ${words.length} keyword exception(s).`);
   await refreshAll(true);
 };
+document.getElementById("exInput").addEventListener("keydown", e => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    document.getElementById("btnAddExceptions").click();
+  }
+});
 
 document.getElementById("exceptionsList").addEventListener("click", async e => {
   const delBtn = e.target.closest("[data-del-ex]");

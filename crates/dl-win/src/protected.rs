@@ -187,11 +187,14 @@ pub fn is_known_browser_class(class_name: &str) -> bool {
 }
 
 /// Build Chromium/Edge/Brave `URLBlocklist` patterns combining up to 200 blocked domains
-/// (blocks domain + subdomains natively inside the browser even over QUIC/DoH) and valid
-/// Chromium path (`*/*<kw>*`) + `@query` (`*@q=<kw>*`, `*@search_query=<kw>*`, etc.) patterns.
-pub fn build_browser_blocklist_patterns(
+/// and valid Chromium path (`*/*<kw>*`) + `@query` patterns, while omitting blunt Chromium
+/// wildcards for any keyword covered by a configured `keyword_exception` (e.g. `porn` when
+/// `spornic` is an exception) so Chromium does not false-block benign URLs before our exact
+/// mask-before-match UIA/window guard evaluates them.
+pub fn build_browser_blocklist_patterns_with_exceptions(
     domains: &BTreeSet<String>,
     keywords: &BTreeSet<String>,
+    exceptions: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut patterns = Vec::new();
     for dom in domains.iter().take(200) {
@@ -200,9 +203,17 @@ pub fn build_browser_blocklist_patterns(
             patterns.push(clean);
         }
     }
+    let lower_ex: Vec<String> = exceptions
+        .iter()
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| e.chars().count() >= 3)
+        .collect();
     for kw in keywords {
         let clean = kw.trim().to_ascii_lowercase();
         if clean.chars().count() < 2 {
+            continue;
+        }
+        if lower_ex.iter().any(|ex| ex.contains(&clean)) {
             continue;
         }
         // URLBlocklist cannot contain spaces; replace spaces with wildcard `*`
@@ -213,6 +224,14 @@ pub fn build_browser_blocklist_patterns(
         }
     }
     patterns
+}
+
+/// Build Chromium/Edge/Brave `URLBlocklist` patterns without keyword exceptions.
+pub fn build_browser_blocklist_patterns(
+    domains: &BTreeSet<String>,
+    keywords: &BTreeSet<String>,
+) -> Vec<String> {
+    build_browser_blocklist_patterns_with_exceptions(domains, keywords, &BTreeSet::new())
 }
 
 /// Build Chromium/Edge/Brave `URLAllowlist` patterns for keyword exceptions

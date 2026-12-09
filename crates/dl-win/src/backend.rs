@@ -163,8 +163,13 @@ impl EnforcerBackend for WindowsEnforcer {
         } else {
             BTreeSet::new()
         };
-        if domains_changed || keywords_changed {
-            match dns_guard::sync_browser_url_blocklist_policies(&desired_domains, &desired_keywords) {
+        let exceptions_changed = desired_exceptions != self.last_exceptions;
+        if domains_changed || keywords_changed || exceptions_changed {
+            match dns_guard::sync_browser_url_blocklist_policies(
+                &desired_domains,
+                &desired_keywords,
+                &desired_exceptions,
+            ) {
                 Ok(n) => {
                     report.keyword_policy_rules_applied = n;
                     self.last_keywords = desired_keywords.clone();
@@ -172,7 +177,7 @@ impl EnforcerBackend for WindowsEnforcer {
                 Err(e) => report.warnings.push(format!("URLBlocklist: {}", e)),
             }
         }
-        if desired_exceptions != self.last_exceptions {
+        if exceptions_changed {
             if let Err(e) = dns_guard::sync_browser_url_allowlist_policies(&desired_exceptions) {
                 report.warnings.push(format!("URLAllowlist: {}", e));
             } else {
@@ -290,7 +295,11 @@ impl EnforcerBackend for WindowsEnforcer {
         process::clear_all_ifeo(&mut self.managed_ifeo);
         let _ = dns_guard::sync_hosts_file(&BTreeSet::new());
         let _ = dns_guard::sync_browser_doh_policies(false);
-        let _ = dns_guard::sync_browser_url_blocklist_policies(&BTreeSet::new(), &BTreeSet::new());
+        let _ = dns_guard::sync_browser_url_blocklist_policies(
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
         let _ = dns_guard::sync_browser_url_allowlist_policies(&BTreeSet::new());
         if let Some(ref wfp) = self.wfp {
             let _ = wfp.clear_all_filters();

@@ -1,11 +1,12 @@
 use dl_core::HardcoreSettings;
 use dl_win::protected::{
-    build_browser_blocklist_patterns, build_browser_exception_patterns,
-    build_browser_keyword_patterns, domain_brand_label, extract_exe_from_icon_or_cmd,
-    hardcore_blocked_exes, is_protected_exe, is_protected_ipv4, pe_identity_matches_blocked,
-    splice_hosts_content, url_matches_target_with_exceptions, window_title_matches_keyword,
-    window_title_matches_target, window_title_matches_target_with_exceptions, PeAppIdentity,
-    HOSTS_BEGIN_MARKER, HOSTS_END_MARKER,
+    build_browser_blocklist_patterns, build_browser_blocklist_patterns_with_exceptions,
+    build_browser_exception_patterns, build_browser_keyword_patterns, domain_brand_label,
+    extract_exe_from_icon_or_cmd, hardcore_blocked_exes, is_protected_exe, is_protected_ipv4,
+    pe_identity_matches_blocked, splice_hosts_content, url_matches_target_with_exceptions,
+    window_title_matches_keyword, window_title_matches_target,
+    window_title_matches_target_with_exceptions, PeAppIdentity, HOSTS_BEGIN_MARKER,
+    HOSTS_END_MARKER,
 };
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -181,6 +182,18 @@ fn keyword_exceptions_allow_scunthorpe_words_without_bypass() {
     let allow_pats = build_browser_exception_patterns(&ex);
     assert!(allow_pats.contains(&"*/*spornic*".to_string()));
     assert!(allow_pats.contains(&"*@q=spornic*".to_string()));
+
+    // URLBlocklist omits blunt wildcards for keywords covered by exceptions (`porn` / `ass`),
+    // while keeping non-conflicting keywords (`gambling`) and blocked domains (`youtube.com`).
+    let mut mixed_doms = BTreeSet::new();
+    mixed_doms.insert("youtube.com".to_string());
+    let mut mixed_kws = kws.clone();
+    mixed_kws.insert("gambling".to_string());
+    let smart_block = build_browser_blocklist_patterns_with_exceptions(&mixed_doms, &mixed_kws, &ex);
+    assert!(smart_block.contains(&"youtube.com".to_string()));
+    assert!(smart_block.contains(&"*/*gambling*".to_string()));
+    assert!(!smart_block.iter().any(|p| p.contains("porn")));
+    assert!(!smart_block.iter().any(|p| p.contains("ass")));
 
     // Benign Scunthorpe words allowed
     assert_eq!(
