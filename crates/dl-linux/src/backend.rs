@@ -75,12 +75,7 @@ fn is_root() -> bool {
 }
 
 fn find_bin(candidates: &[&'static str]) -> Option<&'static str> {
-    for &p in candidates {
-        if Path::new(p).exists() {
-            return Some(p);
-        }
-    }
-    None
+    candidates.iter().copied().find(|p| Path::new(p).exists())
 }
 
 fn set_immutable(path: &Path, immutable: bool) {
