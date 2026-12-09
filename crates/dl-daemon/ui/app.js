@@ -38,7 +38,9 @@ const EXCEPTION_PRESETS = {
 let lastStatus = null;
 let lastState = null;
 let lastStateHash = "";
-let allProcesses = [];
+let allDiscoverableApps = [];
+let activeAppPickerTargetId = "ilApps";
+let appPickerFilter = "all";
 let auditFilter = "all";
 let pendingPromoteLockId = null;
 let pendingReminderAction = null;
@@ -763,32 +765,103 @@ document.getElementById("exceptionsList").addEventListener("click", async e => {
   await refreshAll(true);
 });
 
-// Process picker modal
-document.getElementById("btnPickProcs").onclick = async () => {
-  const data = await api("GET", "/api/processes");
-  allProcesses = data.processes || [];
-  renderProcList("");
+// Searchable Applications picker modal (Lockout, Schedules, & Usage Limits)
+async function openAppPicker(targetInputId) {
+  activeAppPickerTargetId = targetInputId || "ilApps";
+  const list = document.getElementById("procList");
+  list.innerHTML = `<div class="empty-state">Scanning installed &amp; running applications...</div>`;
+  document.getElementById("procFilter").value = "";
+  appPickerFilter = "all";
+  document.querySelectorAll("#appPickerFilters .chip").forEach(c => {
+    c.classList.toggle("active", c.dataset.appFilter === "all");
+  });
   document.getElementById("procModal").classList.remove("hidden");
-};
+  setTimeout(() => document.getElementById("procFilter").focus(), 40);
+
+  try {
+    const data = await api("GET", "/api/apps");
+    allDiscoverableApps = data.apps || [];
+    renderAppPickerList("");
+  } catch (_) {
+    list.innerHTML = `<div class="empty-state">Failed loading applications.</div>`;
+  }
+}
+
+document.querySelectorAll("[data-pick-apps-target]").forEach(btn => {
+  btn.onclick = () => openAppPicker(btn.dataset.pickAppsTarget);
+});
+
+document.querySelectorAll("#appPickerFilters .chip").forEach(c => {
+  c.onclick = () => {
+    document.querySelectorAll("#appPickerFilters .chip").forEach(x => x.classList.remove("active"));
+    c.classList.add("active");
+    appPickerFilter = c.dataset.appFilter;
+    renderAppPickerList(document.getElementById("procFilter").value);
+  };
+});
+
 document.getElementById("btnCloseModal").onclick = () => {
   document.getElementById("procModal").classList.add("hidden");
 };
-document.getElementById("procFilter").oninput = e => renderProcList(e.target.value);
+document.getElementById("procModal").addEventListener("click", e => {
+  if (e.target.id === "procModal") {
+    document.getElementById("procModal").classList.add("hidden");
+  }
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    document.getElementById("procModal").classList.add("hidden");
+  }
+});
+document.getElementById("procFilter").oninput = e => renderAppPickerList(e.target.value);
 
-function renderProcList(q) {
+function renderAppPickerList(q) {
   const list = document.getElementById("procList");
+  const inp = document.getElementById(activeAppPickerTargetId);
+  const current = new Set(splitCsv(inp ? inp.value : "").map(s => s.toLowerCase()));
+  document.getElementById("procSelectedCount").textContent = `${current.size} selected`;
+
+  const needle = (q || "").trim().toLowerCase();
+  const filtered = allDiscoverableApps.filter(app => {
+    if (appPickerFilter === "installed" && !app.installed) return false;
+    if (appPickerFilter === "running" && !app.running) return false;
+    if (!needle) return true;
+    return (
+      (app.name || "").toLowerCase().includes(needle) ||
+      (app.exe || "").toLowerCase().includes(needle)
+    );
+  });
+
+  if (!filtered.length) {
+    list.innerHTML = `<div class="empty-state"><strong>No matching applications</strong>Try another name or type any <code>.exe</code> directly in the field.</div>`;
+    return;
+  }
+
   list.innerHTML = "";
-  const needle = q.trim().toLowerCase();
-  const current = new Set(splitCsv(document.getElementById("ilApps").value));
-  for (const p of allProcesses.filter(x => !needle || x.includes(needle))) {
+  for (const app of filtered) {
+    const exeLower = (app.exe || "").toLowerCase();
+    const isSelected = current.has(exeLower);
     const btn = document.createElement("button");
-    btn.className = current.has(p) ? "chip active" : "chip";
-    btn.textContent = current.has(p) ? `✓ ${p}` : p;
+    btn.type = "button";
+    btn.className = isSelected ? "app-row selected" : "app-row";
+    btn.innerHTML = `
+      <span class="app-check">${isSelected ? "✓" : ""}</span>
+      <span class="app-info">
+        <span class="app-name">${escapeHtml(app.name || app.exe)}</span>
+        <span class="app-exe">${escapeHtml(app.exe)}</span>
+      </span>
+      ${app.running ? '<span class="running-badge">Running</span>' : ""}
+    `;
     btn.onclick = () => {
-      const inp = document.getElementById("ilApps");
-      const merged = new Set([...splitCsv(inp.value), p]);
-      inp.value = Array.from(merged).join(", ");
-      renderProcList(document.getElementById("procFilter").value);
+      if (!inp) return;
+      const set = new Set(splitCsv(inp.value).map(s => s.toLowerCase()));
+      if (set.has(exeLower)) {
+        set.delete(exeLower);
+      } else {
+        set.add(exeLower);
+      }
+      inp.value = Array.from(set).join(", ");
+      renderAppPickerList(document.getElementById("procFilter").value);
     };
     list.appendChild(btn);
   }

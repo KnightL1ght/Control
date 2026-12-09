@@ -631,11 +631,16 @@ fn handle_request(
             )
         }
 
-        // Running processes picker
+        // Running processes picker (legacy) & installed+running searchable apps picker
         (Method::Get, "/api/processes") => {
             let rt = runtime.lock().unwrap();
             let procs = rt.backend.running_processes();
             json_response(200, &serde_json::json!({ "processes": procs }))
+        }
+        (Method::Get, "/api/apps") => {
+            let rt = runtime.lock().unwrap();
+            let apps = rt.backend.discover_apps();
+            json_response(200, &serde_json::json!({ "apps": apps }))
         }
 
         // Start instant lock

@@ -148,7 +148,7 @@
               <div class="field">
                 <div class="label-row">
                   <label for="ilApps">Blocked Applications</label>
-                  <button class="link-btn" id="btnPickProcs" type="button">Browse running apps →</button>
+                  <button class="link-btn" data-pick-apps-target="ilApps" type="button">Select apps →</button>
                 </div>
                 <input id="ilApps" type="text" placeholder="steam.exe, discord.exe" />
               </div>
@@ -273,7 +273,10 @@
               </div>
 
               <div class="field">
-                <label for="scApps">Blocked Applications (.exe)</label>
+                <div class="label-row">
+                  <label for="scApps">Blocked Applications (.exe)</label>
+                  <button class="link-btn" data-pick-apps-target="scApps" type="button">Select apps →</button>
+                </div>
                 <input id="scApps" type="text" placeholder="steam.exe, discord.exe" />
               </div>
 
@@ -333,7 +336,10 @@
               </div>
 
               <div class="field">
-                <label for="ulApps">Tracked Applications (.exe)</label>
+                <div class="label-row">
+                  <label for="ulApps">Tracked Applications (.exe)</label>
+                  <button class="link-btn" data-pick-apps-target="ulApps" type="button">Select apps →</button>
+                </div>
                 <input id="ulApps" type="text" placeholder="steam.exe, epicgameslauncher.exe" />
               </div>
 
@@ -567,18 +573,26 @@
     </main>
   </div>
 
-  <!-- RUNNING PROCESSES MODAL -->
+  <!-- SEARCHABLE APPLICATIONS MODAL -->
   <div id="procModal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-card">
+    <div class="modal-card modal-apps">
       <div class="modal-header">
         <div>
-          <h3>Running Applications</h3>
-          <p class="subtitle">Click any executable to add it to your blocklist.</p>
+          <h3>Select Applications</h3>
+          <p class="subtitle">Search installed &amp; running apps. Blocking survives reinstalls and renamed .exe copies.</p>
         </div>
-        <button id="btnCloseModal" class="btn btn-ghost">Done</button>
+        <button id="btnCloseModal" class="btn btn-primary btn-sm" type="button">Done</button>
       </div>
-      <input id="procFilter" type="text" placeholder="Search running executables..." />
-      <div id="procList" class="proc-grid"></div>
+      <input id="procFilter" type="text" placeholder="Search by app name or .exe (e.g. Steam, Discord, Chrome)..." />
+      <div class="app-picker-toolbar">
+        <div class="chip-bar" id="appPickerFilters" style="margin-bottom:0">
+          <button class="chip active" data-app-filter="all" type="button">All</button>
+          <button class="chip" data-app-filter="installed" type="button">Installed</button>
+          <button class="chip" data-app-filter="running" type="button">Running Now</button>
+        </div>
+        <span class="card-tag" id="procSelectedCount">0 selected</span>
+      </div>
+      <div id="procList" class="app-picker-list"></div>
     </div>
   </div>
 

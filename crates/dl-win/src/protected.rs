@@ -502,3 +502,132 @@ pub fn window_title_matches_keyword(
 ) -> Option<String> {
     window_title_matches_target(title, &BTreeSet::new(), blocked_keywords)
 }
+
+/// PE `VERSIONINFO` identity extracted from a Windows executable.
+/// Survives copying/renaming the `.exe` and uninstalling/reinstalling to another directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeAppIdentity {
+    pub original_filename: Option<String>,
+    pub product_name: Option<String>,
+    pub internal_name: Option<String>,
+}
+
+const GENERIC_APP_STEMS: &[&str] = &[
+    "code", "main", "game", "play", "app", "apps", "chat", "mail", "work", "docs", "host", "sync",
+    "tool", "test", "java", "node", "python", "updater", "launcher", "client", "server", "service",
+    "browser", "helper", "player", "viewer", "editor", "studio", "reader", "writer", "office",
+    "system", "window", "windows", "update", "setup", "install", "installer", "microsoft",
+];
+
+/// Match a running binary's PE `VERSIONINFO` metadata against `blocked_exes` to defeat
+/// rename (`discord.exe` -> `homework.exe`) and reinstall (`DiscordSetup.exe`, `DiscordPTB.exe`) bypasses.
+pub fn pe_identity_matches_blocked(
+    identity: &PeAppIdentity,
+    blocked_exes: &BTreeSet<String>,
+) -> Option<String> {
+    if blocked_exes.is_empty() {
+        return None;
+    }
+
+    // 1. Exact OriginalFilename match (100% precision; defeats renaming .exe copies)
+    if let Some(orig_raw) = &identity.original_filename {
+        let orig = orig_raw
+            .trim()
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !orig.is_empty() {
+            if blocked_exes.contains(&orig) {
+                return Some(orig);
+            }
+            if !orig.ends_with(".exe") {
+                let with_ext = format!("{}.exe", orig);
+                if blocked_exes.contains(&with_ext) {
+                    return Some(with_ext);
+                }
+            }
+        }
+    }
+
+    // 2. Exact InternalName match
+    if let Some(int_raw) = &identity.internal_name {
+        let internal = int_raw.trim().to_ascii_lowercase();
+        if !internal.is_empty() {
+            if blocked_exes.contains(&internal) {
+                return Some(internal);
+            }
+            if !internal.ends_with(".exe") {
+                let with_ext = format!("{}.exe", internal);
+                if blocked_exes.contains(&with_ext) {
+                    return Some(with_ext);
+                }
+            }
+        }
+    }
+
+    // 3. Word-boundary ProductName match against non-generic blocked exe stems (defeats reinstallers & alt builds)
+    if let Some(prod_raw) = &identity.product_name {
+        let prod = prod_raw.trim().to_lowercase();
+        if !prod.is_empty() {
+            for blocked in blocked_exes {
+                let stem = blocked.strip_suffix(".exe").unwrap_or(blocked.as_str());
+                if stem.len() < 4 || GENERIC_APP_STEMS.contains(&stem) {
+                    continue;
+                }
+                if prod == stem || contains_word_boundary(&prod, stem) {
+                    return Some(blocked.clone());
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Extract a clean lowercase `.exe` basename from a Windows Registry `DisplayIcon` or command string
+/// (e.g. `"C:\Program Files (x86)\Steam\steam.exe",0` -> `Some("steam.exe")`), skipping installers
+/// and protected OS binaries.
+pub fn extract_exe_from_icon_or_cmd(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path_part = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else {
+        trimmed.split(',').next().unwrap_or("")
+    };
+    let lower = path_part.trim().to_ascii_lowercase();
+    let exe_end = lower.find(".exe")?;
+    let up_to_exe = &lower[..exe_end + 4];
+    let base = up_to_exe
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(up_to_exe)
+        .trim();
+    if base.is_empty()
+        || base.len() > 128
+        || base.contains("..")
+        || !base
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b' '))
+    {
+        return None;
+    }
+    if is_protected_exe(base)
+        || matches!(
+            base,
+            "msiexec.exe" | "rundll32.exe" | "cmd.exe" | "powershell.exe" | "pwsh.exe"
+        )
+        || base.starts_with("unins")
+        || base.starts_with("uninstall")
+        || base.starts_with("setup")
+        || base.starts_with("update")
+        || base.starts_with("crash")
+        || base.starts_with("redist")
+    {
+        return None;
+    }
+    Some(base.to_string())
+}

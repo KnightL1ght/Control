@@ -1,10 +1,11 @@
 use dl_core::HardcoreSettings;
 use dl_win::protected::{
     build_browser_blocklist_patterns, build_browser_exception_patterns,
-    build_browser_keyword_patterns, domain_brand_label, hardcore_blocked_exes, is_protected_exe,
-    is_protected_ipv4, splice_hosts_content, url_matches_target_with_exceptions,
-    window_title_matches_keyword, window_title_matches_target,
-    window_title_matches_target_with_exceptions, HOSTS_BEGIN_MARKER, HOSTS_END_MARKER,
+    build_browser_keyword_patterns, domain_brand_label, extract_exe_from_icon_or_cmd,
+    hardcore_blocked_exes, is_protected_exe, is_protected_ipv4, pe_identity_matches_blocked,
+    splice_hosts_content, url_matches_target_with_exceptions, window_title_matches_keyword,
+    window_title_matches_target, window_title_matches_target_with_exceptions, PeAppIdentity,
+    HOSTS_BEGIN_MARKER, HOSTS_END_MARKER,
 };
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -435,4 +436,67 @@ fn locked_process_dacl_blocks_terminate_but_allows_direct_tcp_http() {
         unsafe { CloseHandle(h) };
         panic!("OpenProcess(PROCESS_TERMINATE) unexpectedly succeeded under LOCKED_PROCESS_SDDL");
     }
+}
+
+#[test]
+fn pe_identity_blocks_renamed_and_reinstalled_apps_safely() {
+    let mut blocked = BTreeSet::new();
+    blocked.insert("discord.exe".to_string());
+    blocked.insert("steam.exe".to_string());
+    blocked.insert("code.exe".to_string());
+
+    // Renamed copy (homework.exe) still carries OriginalFilename = Discord.exe
+    let renamed_discord = PeAppIdentity {
+        original_filename: Some("Discord.exe".into()),
+        product_name: Some("Discord".into()),
+        internal_name: Some("Discord".into()),
+    };
+    assert_eq!(
+        pe_identity_matches_blocked(&renamed_discord, &blocked),
+        Some("discord.exe".into())
+    );
+
+    // Reinstaller (DiscordSetup.exe) or alt build (Discord Canary) matched via ProductName
+    let discord_canary = PeAppIdentity {
+        original_filename: Some("DiscordCanary.exe".into()),
+        product_name: Some("Discord Canary".into()),
+        internal_name: Some("DiscordCanary".into()),
+    };
+    assert_eq!(
+        pe_identity_matches_blocked(&discord_canary, &blocked),
+        Some("discord.exe".into())
+    );
+
+    // InternalName match (Steam)
+    let steam_renamed = PeAppIdentity {
+        original_filename: None,
+        product_name: None,
+        internal_name: Some("Steam".into()),
+    };
+    assert_eq!(
+        pe_identity_matches_blocked(&steam_renamed, &blocked),
+        Some("steam.exe".into())
+    );
+
+    // Generic stem ("code") must NOT false-match unrelated apps via ProductName
+    let unrelated = PeAppIdentity {
+        original_filename: Some("other.exe".into()),
+        product_name: Some("Barcode Scanner".into()),
+        internal_name: Some("other".into()),
+    };
+    assert_eq!(pe_identity_matches_blocked(&unrelated, &blocked), None);
+
+    // DisplayIcon / command exe extraction for searchable app picker
+    assert_eq!(
+        extract_exe_from_icon_or_cmd(r#""C:\Program Files (x86)\Steam\steam.exe",0"#),
+        Some("steam.exe".into())
+    );
+    assert_eq!(
+        extract_exe_from_icon_or_cmd(r"C:\Program Files\App\unins000.exe"),
+        None
+    );
+    assert_eq!(
+        extract_exe_from_icon_or_cmd(r"C:\Windows\System32\msiexec.exe /x {123}"),
+        None
+    );
 }

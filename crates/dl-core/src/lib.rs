@@ -9,8 +9,8 @@ pub mod usage;
 
 pub use clock::{ClockGuard, ClockReading, ClockState};
 pub use enforcer::{
-    BackendHealth, EnforcementReport, EnforcerBackend, EnforcerError, KernelDriverHook,
-    MockEnforcer,
+    BackendHealth, DiscoverableApp, EnforcementReport, EnforcerBackend, EnforcerError,
+    KernelDriverHook, MockEnforcer,
 };
 pub use engine::{
     evaluate, evaluate_with_remote, prune_expired_instant_locks, tick_instant_locks,

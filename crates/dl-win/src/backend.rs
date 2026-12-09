@@ -242,6 +242,10 @@ impl EnforcerBackend for WindowsEnforcer {
         names.into_iter().collect()
     }
 
+    fn discover_apps(&self) -> Vec<dl_core::DiscoverableApp> {
+        process::discover_installed_and_running_apps()
+    }
+
     fn health(&self) -> BackendHealth {
         BackendHealth {
             platform: "windows".into(),

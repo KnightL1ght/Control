@@ -41,11 +41,36 @@ pub struct BackendHealth {
     pub last_ntp_sync_utc: Option<i64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiscoverableApp {
+    pub name: String,
+    pub exe: String,
+    pub running: bool,
+    pub installed: bool,
+}
+
 /// Cross-platform enforcement backend trait.
 /// Implemented by `dl-win` on Windows, and future `dl-linux`, `dl-macos`, `dl-android`, `dl-ios`.
 pub trait EnforcerBackend: Send {
     fn apply(&mut self, snapshot: &EnforcementSnapshot) -> Result<EnforcementReport, EnforcerError>;
     fn running_processes(&self) -> Vec<String>;
+    fn discover_apps(&self) -> Vec<DiscoverableApp> {
+        self.running_processes()
+            .into_iter()
+            .map(|exe| {
+                let name = exe
+                    .strip_suffix(".exe")
+                    .unwrap_or(&exe)
+                    .to_string();
+                DiscoverableApp {
+                    name,
+                    exe,
+                    running: true,
+                    installed: false,
+                }
+            })
+            .collect()
+    }
     fn health(&self) -> BackendHealth;
     fn clear_all(&mut self) -> Result<(), EnforcerError>;
 }
