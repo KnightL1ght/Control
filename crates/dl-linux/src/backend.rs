@@ -74,7 +74,7 @@ fn is_root() -> bool {
         .unwrap_or(false)
 }
 
-fn find_bin(candidates: &[&str]) -> Option<&'static str> {
+fn find_bin(candidates: &[&'static str]) -> Option<&'static str> {
     for &p in candidates {
         if Path::new(p).exists() {
             return Some(p);
