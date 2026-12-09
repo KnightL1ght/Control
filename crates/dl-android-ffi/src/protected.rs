@@ -1,0 +1,181 @@
+use std::collections::BTreeSet;
+
+/// Critical Android system & emergency packages that Control must NEVER block or suspend.
+pub const PROTECTED_ANDROID_PACKAGES: &[&str] = &[
+    "com.control.app",
+    "android",
+    "com.android.systemui",
+    "com.android.phone",
+    "com.android.dialer",
+    "com.google.android.dialer",
+    "com.samsung.android.dialer",
+    "com.android.emergency",
+    "com.android.contacts",
+    "com.google.android.contacts",
+    "com.android.providers.telephony",
+    "com.android.mms",
+    "com.google.android.apps.messaging",
+    "com.samsung.android.messaging",
+    "com.android.inputmethod.latin",
+    "com.google.android.inputmethod.latin",
+    "com.samsung.android.honeyboard",
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+];
+
+/// Well-known public DoH / DoT resolver IPv4 endpoints blocked during active website lockouts
+/// so Android Private DNS / browser DoH cannot bypass Control's local VPN DNS filter.
+pub const DOH_BLOCKLIST_IPV4: &[[u8; 4]] = &[
+    [1, 1, 1, 1],         // Cloudflare
+    [1, 0, 0, 1],         // Cloudflare
+    [8, 8, 8, 8],         // Google
+    [8, 8, 4, 4],         // Google
+    [9, 9, 9, 9],         // Quad9
+    [149, 112, 112, 112], // Quad9
+    [208, 67, 222, 222],  // OpenDNS
+    [208, 67, 220, 220],  // OpenDNS
+    [94, 140, 14, 14],    // AdGuard
+    [94, 140, 15, 15],    // AdGuard
+    [45, 90, 28, 0],      // NextDNS
+    [45, 90, 30, 0],      // NextDNS
+    [194, 242, 2, 2],     // Mullvad
+    [76, 76, 2, 0],       // ControlD
+    [76, 76, 10, 0],      // ControlD
+];
+
+pub fn is_protected_package(pkg: &str) -> bool {
+    let lower = pkg.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || PROTECTED_ANDROID_PACKAGES.contains(&lower.as_str())
+        || lower.starts_with("com.control.")
+}
+
+pub fn is_blocked_doh_ipv4(ip: [u8; 4]) -> bool {
+    DOH_BLOCKLIST_IPV4.contains(&ip)
+}
+
+/// Detects Android Settings / PackageInstaller tamper attempts while locked:
+/// trying to disable Control's Accessibility Service, Device Admin, Force Stop, Uninstall,
+/// VPN toggle, or Date & Time settings.
+pub fn is_settings_tamper_screen(pkg: &str, screen_text: &str, is_locked: bool) -> bool {
+    if !is_locked {
+        return false;
+    }
+    let pkg_l = pkg.trim().to_ascii_lowercase();
+    let is_settings_app = pkg_l == "com.android.settings"
+        || pkg_l == "com.google.android.packageinstaller"
+        || pkg_l == "com.android.packageinstaller"
+        || pkg_l == "com.samsung.android.packageinstaller"
+        || pkg_l == "com.miui.securitycenter";
+    if !is_settings_app {
+        return false;
+    }
+
+    let text_l = screen_text.to_lowercase();
+    let mentions_control = text_l.contains("com.control.app")
+        || text_l.contains("control lockout")
+        || (text_l.contains("control")
+            && (text_l.contains("force stop")
+                || text_l.contains("uninstall")
+                || text_l.contains("deactivate")
+                || text_l.contains("accessibility")
+                || text_l.contains("device admin")));
+
+    let is_clock_tamper = text_l.contains("set time automatically")
+        || text_l.contains("date & time")
+        || text_l.contains("date and time");
+
+    let is_vpn_tamper = text_l.contains("disconnect vpn")
+        || (text_l.contains("control") && text_l.contains("vpn"));
+
+    mentions_control || is_clock_tamper || is_vpn_tamper
+}
+
+/// Checks whether a browser URL or page title matches any blocked domain or keyword,
+/// applying mask-before-match keyword exceptions (same semantics as desktop Control).
+pub fn url_or_text_blocked(
+    text: &str,
+    domains: &BTreeSet<String>,
+    keywords: &BTreeSet<String>,
+    exceptions: &BTreeSet<String>,
+) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+
+    // Self-protection: never block Control's own UI / localhost
+    if lower.contains("com.control.app")
+        || lower.contains("127.0.0.1:47821")
+        || lower.contains("localhost:47821")
+    {
+        return None;
+    }
+
+    // 1. Domain host matching (exact or subdomain)
+    if let Some(host) = extract_url_host(&lower) {
+        if let Some(matched) = find_matching_domain(&host, domains) {
+            return Some(format!("domain:{}", matched));
+        }
+    }
+
+    // 2. Mask-before-match keyword exceptions
+    if !keywords.is_empty() {
+        let mut masked = lower.clone();
+        // Sort longest exception first so overlapping exceptions mask cleanly
+        let mut ex_sorted: Vec<&String> = exceptions.iter().collect();
+        ex_sorted.sort_by_key(|a| std::cmp::Reverse(a.len()));
+        for ex in ex_sorted {
+            if !ex.is_empty() {
+                masked = masked.replace(ex.as_str(), "\u{1F}");
+            }
+        }
+        for kw in keywords {
+            if !kw.is_empty() && masked.contains(kw.as_str()) {
+                return Some(format!("keyword:{}", kw));
+            }
+        }
+    }
+
+    None
+}
+
+fn extract_url_host(lower: &str) -> Option<String> {
+    let without_scheme = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(lower);
+    let host_port = without_scheme
+        .split(['/', '?', '#', ' '])
+        .next()
+        .unwrap_or("");
+    let host = host_port
+        .split('@')
+        .next_back()
+        .unwrap_or(host_port)
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_matches('.');
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    if host.contains('.') && host.len() <= 253 {
+        Some(host.to_string())
+    } else {
+        None
+    }
+}
+
+fn find_matching_domain<'a>(host: &str, domains: &'a BTreeSet<String>) -> Option<&'a str> {
+    if let Some(d) = domains.get(host) {
+        return Some(d.as_str());
+    }
+    let mut rest = host;
+    while let Some(idx) = rest.find('.') {
+        rest = &rest[idx + 1..];
+        if let Some(d) = domains.get(rest) {
+            return Some(d.as_str());
+        }
+    }
+    None
+}

@@ -1,6 +1,6 @@
 # Control
 
-Free, open-source, tamper-resistant lockout & distraction blocker for **Windows, Linux, and macOS**. Zero paywalls, zero "5 more minutes" snooze, zero edit/uninstall while locked.
+Free, open-source, tamper-resistant lockout & distraction blocker for **Windows, Linux, macOS, and Android**. Zero paywalls, zero "5 more minutes" snooze, zero edit/uninstall while locked.
 
 ## Core Guarantees
 - **One-way immutability:** Active lockouts cannot be deleted, disabled, shortened, or weakened. Only tightening actions (add targets, extend duration, promote to `∞ Indefinite`, enable hardcore) are allowed.
@@ -12,6 +12,7 @@ Free, open-source, tamper-resistant lockout & distraction blocker for **Windows,
   - **Windows (`dl-win`):** WFP (`tcpip.sys` / BFE) persistent filters, managed `hosts` + DoH & `URLBlocklist` policies, Windows UI Automation silent tab closing (kills existing + background matching tabs without closing the browser), reinstall/rename-proof PE `VERSIONINFO` app blocking + searchable app picker, Task Manager allowed open while Control is unkillable via kernel process DACL + peer watchdog (`ControlSvc` + `ControlGuard`).
   - **Linux (`dl-linux`):** Dual `systemd` root services (`control.service` + `control-guard.service`), `nftables` (`inet control_lockout`) DoT/DoH & resolved IP firewall, `chattr +i` immutable `/etc/hosts` + Chromium/Edge/Brave/Firefox managed policy JSONs, `/proc` process scanner + `.desktop` searchable app picker, `/proc/uptime` monotonic clock + SNTP.
   - **macOS (`dl-macos`):** Dual `LaunchDaemons` (`com.control.daemon` + `com.control.guard`), `pf` anchor (`com.control.lockout`) firewall, `chflags schg` immutable `/etc/hosts` + `/Library/Managed Preferences` browser plists, `/Applications` searchable app picker, `ps`/`kill -9` process guard + SNTP.
+  - **Android (`dl-android-ffi` + `android/`):** Shared Rust FFI core (`libdl_android_ffi.so`), Device Owner DPC (`setUninstallBlocked`, OS-level `setPackagesSuspended`, always-on VPN lockdown, `DISALLOW_CONFIG_DATE_TIME` / `DISALLOW_SAFE_BOOT`) with Shizuku fallback, Accessibility Service (foreground app blocker, multi-browser URL/keyword+exception guard, Settings tamper blocker), and local `VpnService` DNS NXDOMAIN + TLS SNI + DoH/DoT packet filter.
   - **Anti-tamper & HTTP hardening:** HMAC-SHA256 tamper-evident state + shadow backup, symlink rejection, forward + backward clock-manipulation defense, zero-clone HTTP/1.1 server on `127.0.0.1:47821` with per-session 256-bit `X-Control-Token`, strict `Host` / `Sec-Fetch-Site` / CSP checks.
 
 ## Threat Model (Honest)
@@ -52,10 +53,20 @@ cargo test --workspace
 cargo run -p dl-daemon --features dev-bypass -- run --dry-run --port 47821
 ```
 
+### Android
+- Install the APK built by CI (`control-android-debug-apk`) or build from `android/`.
+- Provision **Device Owner** (recommended for true anti-uninstall & OS-level app suspension):
+  ```powershell
+  .\scripts\android-setup-device-owner.ps1
+  # Linux / macOS:
+  ./scripts/android-setup-device-owner.sh
+  ```
+- Enable **Control Lockout Guard** in Android Accessibility Settings and allow the **Local VPN** filter.
+
 ## Cross-Platform Roadmap
 - **Stage 1 (Done):** Windows 10/11 (`dl-core` + `dl-win` + `dl-daemon` → `Control.exe`).
 - **Stage 2 (Done):** Linux (`dl-linux`: `systemd` + `nftables` + `chattr +i`) & macOS (`dl-macos`: `LaunchDaemon` + `pf` + `chflags schg`).
-- **Stage 3 (Planned):** Android (Accessibility + Device Owner DPC via ADB/Shizuku + local VPN filter).
+- **Stage 3 (Done):** Android (`dl-android-ffi` Rust C-ABI/JNI + Device Owner DPC + Accessibility + local VPN DNS/SNI filter).
 - **Stage 4 (Planned):** iOS (Family Controls / Screen Time API + self-hosted Supervised MDM profile generator).
 
 ## License

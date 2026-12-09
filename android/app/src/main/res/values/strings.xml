@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Control</string>
+    <string name="device_admin_desc">Enforces anti-uninstall, OS-level app suspension, always-on VPN, and clock tamper protection during active Control lockouts.</string>
+    <string name="accessibility_desc">Enforces blocked apps, browser URL/keyword rules (with exceptions), and protects Control settings during active lockouts.</string>
+</resources>

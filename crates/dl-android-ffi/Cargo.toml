@@ -1,0 +1,16 @@
+[package]
+name = "dl-android-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dl_android_ffi"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+chrono = { workspace = true }
+dl-core = { path = "../dl-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }

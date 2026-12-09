@@ -4,6 +4,7 @@ members = [
     "crates/dl-win",
     "crates/dl-linux",
     "crates/dl-macos",
+    "crates/dl-android-ffi",
     "crates/dl-daemon",
 ]
 resolver = "2"

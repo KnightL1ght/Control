@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="obsidian_bg">#111113</color>
+    <color name="obsidian_surface">#1A1A1F</color>
+    <color name="obsidian_border">#2A2A32</color>
+    <color name="alabaster_text">#F4F4F5</color>
+    <color name="muted_text">#A1A1AA</color>
+    <color name="accent_amber">#D97757</color>
+    <color name="danger_red">#EF4444</color>
+    <color name="ok_green">#22C55E</color>
+</resources>

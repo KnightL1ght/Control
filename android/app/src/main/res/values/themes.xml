@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Control" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/obsidian_bg</item>
+        <item name="android:statusBarColor">@color/obsidian_bg</item>
+        <item name="android:navigationBarColor">@color/obsidian_bg</item>
+        <item name="colorPrimary">@color/accent_amber</item>
+        <item name="colorSurface">@color/obsidian_surface</item>
+        <item name="colorOnSurface">@color/alabaster_text</item>
+    </style>
+</resources>
