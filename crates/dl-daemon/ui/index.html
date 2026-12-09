@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Control — Tamper-Resistant Lockout</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-layout">
+    <!-- SIDEBAR NAVIGATION -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <div class="brand-mark" id="brandMark">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name">Control</div>
+            <div class="brand-meta">
+              <span id="versionPill">v0.1.0</span>
+              <span class="dev-pill hidden" id="devPill">DEV</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="sidebar-status" id="sidebarStatus">
+          <span class="pulse-dot" id="statusDot"></span>
+          <span class="sidebar-status-text" id="sidebarStatusText">Unlocked</span>
+          <span class="sidebar-status-timer" id="sidebarTimer"></span>
+        </div>
+
+        <nav class="nav-list" aria-label="Primary navigation">
+          <button class="nav-item active" data-tab="instant">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>Lockout</span>
+          </button>
+          <button class="nav-item" data-tab="schedules">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            <span>Schedules &amp; Repeats</span>
+          </button>
+          <button class="nav-item" data-tab="limits">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span>Usage Limits</span>
+          </button>
+          <button class="nav-item" data-tab="lists">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span>Community Lists</span>
+          </button>
+          <button class="nav-item" data-tab="hardcore">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>Protection</span>
+          </button>
+          <button class="nav-item" data-tab="audit">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span>Audit Log</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-bottom">
+        <div class="shield-panel">
+          <div class="shield-panel-title">System Shield</div>
+          <div class="shield-row"><span>WFP Kernel</span><strong id="hWfp">...</strong></div>
+          <div class="shield-row"><span>Service DACL</span><strong id="hDacl">...</strong></div>
+          <div class="shield-row"><span>Watchdog</span><strong id="hWatchdog">...</strong></div>
+          <div class="shield-row"><span>Clock Guard</span><strong id="hClock">...</strong></div>
+          <div class="shield-row"><span>Ring-0 Hook</span><strong id="hDriver">...</strong></div>
+        </div>
+
+        <div class="sidebar-controls">
+          <button id="btnTheme" class="icon-btn" title="Toggle Light / Dark theme">
+            <svg id="iconSun" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+            <svg id="iconMoon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <span id="themeLabel">Light</span>
+          </button>
+          <button id="btnRefresh" class="icon-btn" title="Refresh state">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>Sync</span>
+          </button>
+        </div>
+        <button id="btnDevUnlock" class="btn btn-warn full hidden">DEV Unlock (Bypass)</button>
+      </div>
+    </aside>
+
+    <!-- MAIN WORKSPACE -->
+    <main class="main">
+      <div class="workspace">
+        <!-- HERO STATUS BANNER -->
+        <section class="hero" id="heroBanner">
+          <div class="hero-left">
+            <div class="hero-eyebrow">
+              <span class="status-pill" id="lockBadge">UNLOCKED</span>
+              <span class="mode-note hidden" id="standaloneNote">Standalone mode · Run scripts\install.ps1 as Admin for SYSTEM + WFP</span>
+            </div>
+            <h1 id="heroTitle">Ready when you are</h1>
+            <p id="heroSub">Rules and uninstall remain editable until a lockout begins.</p>
+            <div class="hero-pills" id="heroPills"></div>
+          </div>
+          <div class="hero-right">
+            <div class="timer-caption">TIME REMAINING</div>
+            <div class="timer-display" id="countdownText">--:--:--</div>
+          </div>
+        </section>
+
+        <div id="toast" class="toast hidden" role="status"></div>
+
+        <!-- TAB: INSTANT / INDEFINITE LOCK -->
+        <section class="view" id="tab-instant">
+          <div class="section-head">
+            <div>
+              <h2>Instant &amp; Indefinite Lockout</h2>
+              <p class="subtitle">One-way commitment. No pause, no snooze, no editing or uninstall while active.</p>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3>New Lockout</h3>
+                <span class="card-tag">One-way</span>
+              </div>
+
+              <div class="field">
+                <label for="ilName">Lockout Name</label>
+                <input id="ilName" type="text" placeholder="Deep Work Session" />
+              </div>
+
+              <div class="field">
+                <label for="ilMinutes">Duration (test timer first)</label>
+                <div class="segmented" role="group" aria-label="Duration presets">
+                  <button class="seg-btn" data-mins="15" type="button">15m</button>
+                  <button class="seg-btn" data-mins="30" type="button">30m</button>
+                  <button class="seg-btn active" data-mins="60" type="button">1h</button>
+                  <button class="seg-btn" data-mins="240" type="button">4h</button>
+                  <button class="seg-btn" data-mins="1440" type="button">24h</button>
+                </div>
+                <div class="inline-num-row">
+                  <input id="ilMinutes" type="number" min="1" value="60" />
+                  <span class="unit-label">minutes</span>
+                </div>
+                <span class="hint">New locks always start on a timer so you can verify banking &amp; work apps stay accessible. Once active, promote to <strong>∞ Indefinite</strong> in Active Locks.</span>
+              </div>
+
+              <div class="field">
+                <div class="label-row">
+                  <label for="ilApps">Blocked Applications</label>
+                  <button class="link-btn" id="btnPickProcs" type="button">Browse running apps →</button>
+                </div>
+                <input id="ilApps" type="text" placeholder="steam.exe, discord.exe" />
+              </div>
+
+              <div class="field">
+                <div class="label-row">
+                  <label for="ilDomains">Blocked Websites &amp; Keywords</label>
+                  <button class="link-btn" id="btnGoExceptions" type="button">Keyword exceptions →</button>
+                </div>
+                <div class="chip-bar">
+                  <button class="chip pack-btn" data-pack="social" type="button">+ Social</button>
+                  <button class="chip pack-btn" data-pack="video" type="button">+ Video</button>
+                  <button class="chip pack-btn" data-pack="shorts" type="button">+ Shorts / Reels</button>
+                  <button class="chip pack-btn" data-pack="gaming" type="button">+ Gaming</button>
+                  <button class="chip pack-btn" data-pack="news" type="button">+ News</button>
+                </div>
+                <input id="ilDomains" type="text" placeholder="youtube.com, reddit.com, shorts, *reels*, kw:gambling" />
+                <span class="hint">Mix domains (<code>youtube.com</code>) and keywords (<code>shorts</code>, <code>*reels*</code>, <code>kw:gambling</code>).</span>
+              </div>
+
+              <label class="switch-row">
+                <span class="switch">
+                  <input id="ilHardcore" type="checkbox" checked />
+                  <span class="slider"></span>
+                </span>
+                <span class="switch-copy">
+                  <strong>Hardcore Tamper Shield</strong>
+                  <small>Protects Control from Task Manager End Task and blocks Regedit, Services/MMC, Settings &amp; uninstallers while active.</small>
+                </span>
+              </label>
+
+              <button id="btnStartLock" class="btn btn-danger full">Start Lockout — No Undo</button>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Active Locks</h3>
+                <span class="card-tag" id="activeLocksCount">0 active</span>
+              </div>
+              <div id="activeLocksList" class="stack"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: SCHEDULES & REPEATS -->
+        <section class="view hidden" id="tab-schedules">
+          <div class="section-head">
+            <div>
+              <h2>Schedules &amp; Repeats</h2>
+              <p class="subtitle">Automate recurring focus windows or set permanent 24/7 always-on rules.</p>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3>New Repeating Rule</h3>
+                <span class="card-tag">Automated</span>
+              </div>
+
+              <div class="field">
+                <label for="scName">Schedule Name</label>
+                <input id="scName" type="text" placeholder="Workday Focus / Permanent Keyword Shield" />
+              </div>
+
+              <div class="field">
+                <label for="scRepeat">Repeat Pattern</label>
+                <select id="scRepeat">
+                  <option value="weekly">Weekly (selected days)</option>
+                  <option value="daily">Daily (every day)</option>
+                  <option value="interval_days">Every N Days</option>
+                  <option value="monthly">Monthly (days of month)</option>
+                  <option value="always">Always (24/7 Indefinite ∞)</option>
+                </select>
+              </div>
+
+              <div class="field" id="scDaysWrap">
+                <label>Days of Week</label>
+                <div class="day-pills" id="scDays">
+                  <label class="day-pill"><input type="checkbox" value="1" checked /><span>Mon</span></label>
+                  <label class="day-pill"><input type="checkbox" value="2" checked /><span>Tue</span></label>
+                  <label class="day-pill"><input type="checkbox" value="4" checked /><span>Wed</span></label>
+                  <label class="day-pill"><input type="checkbox" value="8" checked /><span>Thu</span></label>
+                  <label class="day-pill"><input type="checkbox" value="16" checked /><span>Fri</span></label>
+                  <label class="day-pill"><input type="checkbox" value="32" /><span>Sat</span></label>
+                  <label class="day-pill"><input type="checkbox" value="64" /><span>Sun</span></label>
+                </div>
+              </div>
+
+              <div class="field hidden" id="scIntervalWrap">
+                <label for="scEveryN">Repeat Every N Days (anchored today)</label>
+                <input id="scEveryN" type="number" min="1" value="2" />
+              </div>
+
+              <div class="field hidden" id="scMonthlyWrap">
+                <label for="scMonthDays">Days of Month (1–31, comma-separated)</label>
+                <input id="scMonthDays" type="text" placeholder="1, 15" value="1, 15" />
+              </div>
+
+              <div id="scAllDayWrap">
+                <label class="switch-row">
+                  <span class="switch">
+                    <input id="scAllDay" type="checkbox" />
+                    <span class="slider"></span>
+                  </span>
+                  <span class="switch-copy">
+                    <strong>All Day (24h)</strong>
+                    <small>Active for the entire day on matching repeat dates.</small>
+                  </span>
+                </label>
+              </div>
+
+              <div class="row-2" id="scTimeWrap">
+                <div class="field">
+                  <label for="scStart">Start Time</label>
+                  <input id="scStart" type="time" value="09:00" />
+                </div>
+                <div class="field">
+                  <label for="scEnd">End Time (overnight ok)</label>
+                  <input id="scEnd" type="time" value="17:00" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="scApps">Blocked Applications (.exe)</label>
+                <input id="scApps" type="text" placeholder="steam.exe, discord.exe" />
+              </div>
+
+              <div class="field">
+                <label for="scDomains">Blocked Websites &amp; Keywords</label>
+                <input id="scDomains" type="text" placeholder="youtube.com, reddit.com, shorts, kw:gambling" />
+              </div>
+
+              <label class="switch-row">
+                <span class="switch">
+                  <input id="scHardcore" type="checkbox" checked />
+                  <span class="slider"></span>
+                </span>
+                <span class="switch-copy">
+                  <strong>Hardcore Mode</strong>
+                  <small>Enforce admin-tool blocks while this schedule is active.</small>
+                </span>
+              </label>
+
+              <button id="btnAddSchedule" class="btn btn-primary full">Save Schedule</button>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Configured Schedules</h3>
+                <span class="card-tag" id="schedulesCount">0 rules</span>
+              </div>
+              <div id="schedulesList" class="stack"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: USAGE LIMITS -->
+        <section class="view hidden" id="tab-limits">
+          <div class="section-head">
+            <div>
+              <h2>Daily Usage Limits</h2>
+              <p class="subtitle">Set a daily time budget. Once exhausted, apps lock until legitimate local midnight.</p>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3>New Daily Budget</h3>
+                <span class="card-tag">Quota</span>
+              </div>
+
+              <div class="field">
+                <label for="ulName">Rule Name</label>
+                <input id="ulName" type="text" placeholder="Gaming Cap" />
+              </div>
+
+              <div class="field">
+                <label for="ulMinutes">Daily Limit (minutes)</label>
+                <input id="ulMinutes" type="number" min="1" value="30" />
+              </div>
+
+              <div class="field">
+                <label for="ulApps">Tracked Applications (.exe)</label>
+                <input id="ulApps" type="text" placeholder="steam.exe, epicgameslauncher.exe" />
+              </div>
+
+              <div class="field">
+                <label for="ulDomains">Also Block Websites &amp; Keywords When Exhausted</label>
+                <input id="ulDomains" type="text" placeholder="twitch.tv, shorts, *livestream*" />
+              </div>
+
+              <label class="switch-row">
+                <span class="switch">
+                  <input id="ulHardcore" type="checkbox" />
+                  <span class="slider"></span>
+                </span>
+                <span class="switch-copy">
+                  <strong>Hardcore When Exhausted</strong>
+                  <small>Engage tamper shield once daily quota hits zero.</small>
+                </span>
+              </label>
+
+              <button id="btnAddLimit" class="btn btn-primary full">Save Usage Limit</button>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Active Quotas</h3>
+                <span class="card-tag" id="limitsCount">0 rules</span>
+              </div>
+              <div id="limitsList" class="stack"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: COMMUNITY GITHUB LISTS -->
+        <section class="view hidden" id="tab-lists">
+          <div class="section-head">
+            <div>
+              <h2>Community GitHub Blocklists</h2>
+              <p class="subtitle">Auto-updating open-source lists (hosts, Adblock, domains &amp; Control keywords). Fail-closed if offline.</p>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3>Subscribe to a GitHub List</h3>
+                <span class="card-tag">Auto-sync</span>
+              </div>
+
+              <div class="field">
+                <label>Curated Open-Source Presets (1-click fill)</label>
+                <div class="chip-bar">
+                  <button class="chip list-preset-btn" data-list-preset="stevenblack-porn" type="button">+ StevenBlack Porn</button>
+                  <button class="chip list-preset-btn" data-list-preset="blp-porn" type="button">+ BlockListProject Porn</button>
+                  <button class="chip list-preset-btn" data-list-preset="stevenblack-gambling" type="button">+ Gambling Hosts</button>
+                  <button class="chip list-preset-btn" data-list-preset="stevenblack-social" type="button">+ Social Hosts</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="rlName">List Name</label>
+                <input id="rlName" type="text" placeholder="Community Adult Blocklist" />
+              </div>
+
+              <div class="field">
+                <label for="rlUrl">GitHub / Raw HTTPS URL</label>
+                <input id="rlUrl" type="text" placeholder="https://github.com/owner/repo/blob/main/list.txt" />
+                <span class="hint">Accepts <code>github.com/.../blob/...</code> or <code>raw.githubusercontent.com/...</code> (HTTPS only).</span>
+              </div>
+
+              <div class="field">
+                <label for="rlInterval">Auto-Update Interval (hours)</label>
+                <input id="rlInterval" type="number" min="1" max="168" value="12" />
+              </div>
+
+              <label class="switch-row">
+                <span class="switch">
+                  <input id="rlAlwaysOn" type="checkbox" checked />
+                  <span class="slider"></span>
+                </span>
+                <span class="switch-copy">
+                  <strong>Always-On (24/7 Indefinite ∞)</strong>
+                  <small>Enforces this community list continuously and cannot be deleted or disabled once active.</small>
+                </span>
+              </label>
+
+              <label class="switch-row">
+                <span class="switch">
+                  <input id="rlHardcore" type="checkbox" />
+                  <span class="slider"></span>
+                </span>
+                <span class="switch-copy">
+                  <strong>Enable Hardcore Shield</strong>
+                  <small>Also block Task Manager, Regedit, Services &amp; uninstallers while this list is active.</small>
+                </span>
+              </label>
+
+              <button id="btnAddRemoteList" class="btn btn-primary full">Subscribe &amp; Sync Now</button>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Subscribed Lists</h3>
+                <span class="card-tag" id="remoteListsCount">0 lists</span>
+              </div>
+              <div id="remoteListsWrap" class="stack"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: PROTECTION / HARDCORE -->
+        <section class="view hidden" id="tab-hardcore">
+          <div class="section-head">
+            <div>
+              <h2>Hardcore &amp; Anti-Tamper Protection</h2>
+              <p class="subtitle">While locked, protection flags can only be tightened (enabled), never weakened.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Enforcement Defaults</h3>
+              <span class="card-tag">Kernel + SYSTEM</span>
+            </div>
+
+            <div class="switch-stack">
+              <label class="switch-row">
+                <span class="switch"><input id="hcTaskMgr" type="checkbox" /><span class="slider"></span></span>
+                <span class="switch-copy">
+                  <strong>Block Task Manager &amp; Process Explorers (Optional)</strong>
+                  <small>Control already resists End Task while locked. Turn this on only if you also want to block opening <code>taskmgr.exe</code>, <code>procexp</code>, <code>processhacker</code>, <code>systeminformer</code>, <code>resmon</code>.</small>
+                </span>
+              </label>
+              <label class="switch-row">
+                <span class="switch"><input id="hcRegedit" type="checkbox" /><span class="slider"></span></span>
+                <span class="switch-copy">
+                  <strong>Block Registry Editors</strong>
+                  <small>Blocks <code>regedit.exe</code> and <code>reg.exe</code> during active lockouts.</small>
+                </span>
+              </label>
+              <label class="switch-row">
+                <span class="switch"><input id="hcServices" type="checkbox" /><span class="slider"></span></span>
+                <span class="switch-copy">
+                  <strong>Block Services &amp; System Config</strong>
+                  <small>Blocks <code>mmc.exe</code>, <code>msconfig.exe</code>, and <code>sc.exe</code>.</small>
+                </span>
+              </label>
+              <label class="switch-row">
+                <span class="switch"><input id="hcSettings" type="checkbox" /><span class="slider"></span></span>
+                <span class="switch-copy">
+                  <strong>Block Settings, Control Panel &amp; Uninstallers</strong>
+                  <small>Blocks <code>SystemSettings.exe</code>, <code>control.exe</code>, and <code>msiexec.exe</code>.</small>
+                </span>
+              </label>
+              <label class="switch-row">
+                <span class="switch"><input id="hcShells" type="checkbox" /><span class="slider"></span></span>
+                <span class="switch-copy">
+                  <strong>Block Command Shells</strong>
+                  <small>Blocks <code>cmd.exe</code>, <code>powershell.exe</code>, <code>pwsh.exe</code>, and Windows Terminal (<code>wt.exe</code>).</small>
+                </span>
+              </label>
+              <label class="switch-row">
+                <span class="switch"><input id="hcDoh" type="checkbox" /><span class="slider"></span></span>
+                <span class="switch-copy">
+                  <strong>WFP Kernel Block Public DoH / DoT Resolvers</strong>
+                  <small>Blocks port 853 and public DoH IPs (1.1.1.1, 8.8.8.8, 9.9.9.9) in <code>tcpip.sys</code> so browsers cannot bypass DNS.</small>
+                </span>
+              </label>
+              <label class="switch-row">
+                <span class="switch"><input id="hcStrictIp" type="checkbox" /><span class="slider"></span></span>
+                <span class="switch-copy">
+                  <strong>WFP Strict Resolved-IP Blocking</strong>
+                  <small>Additionally blocks resolved IPv4 addresses in kernel WFP (may affect shared CDN hosts).</small>
+                </span>
+              </label>
+            </div>
+
+            <div class="card-footer">
+              <button id="btnSaveHardcore" class="btn btn-primary">Save Protection Settings</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Keyword Exceptions</h3>
+              <span class="card-tag">Allowlist</span>
+            </div>
+            <p class="subtitle" style="margin-bottom:14px">
+              Safe words excluded before keyword matching (e.g. <code>spornic</code> when blocking <code>porn</code>, or <code>class</code>/<code>assistant</code>/<code>password</code> when blocking <code>ass</code>). Masked safely so adding a blocked word next to an exception still blocks. Adding exceptions is blocked while locked.
+            </p>
+
+            <div class="field">
+              <label>Quick Presets</label>
+              <div class="chip-bar">
+                <button class="chip ex-preset-btn" data-ex-preset="spornic" type="button">+ &quot;spornic&quot; (RO oil)</button>
+                <button class="chip ex-preset-btn" data-ex-preset="ass" type="button">+ Common &quot;ass&quot; words</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="exInput">Add Exception Words (comma-separated, min 3 chars)</label>
+              <div class="tighten-row" style="margin-top:0">
+                <input id="exInput" type="text" placeholder="spornic, class, assistant, password" />
+                <button id="btnAddExceptions" class="btn btn-primary btn-sm" type="button">+ Add</button>
+              </div>
+            </div>
+
+            <div id="exceptionsList" class="target-pills"></div>
+          </div>
+        </section>
+
+        <!-- TAB: AUDIT LOG -->
+        <section class="view hidden" id="tab-audit">
+          <div class="section-head">
+            <div>
+              <h2>Tamper &amp; Enforcement Audit Log</h2>
+              <p class="subtitle">Chronological stream of lock transitions, terminations, keyword hits, and tamper attempts.</p>
+            </div>
+            <div class="chip-bar" id="auditFilters">
+              <button class="chip active" data-filter="all" type="button">All</button>
+              <button class="chip" data-filter="locks" type="button">Locks</button>
+              <button class="chip" data-filter="blocks" type="button">Blocks</button>
+              <button class="chip" data-filter="tamper" type="button">Tamper / Denied</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div id="auditList" class="audit-timeline"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- RUNNING PROCESSES MODAL -->
+  <div id="procModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3>Running Applications</h3>
+          <p class="subtitle">Click any executable to add it to your blocklist.</p>
+        </div>
+        <button id="btnCloseModal" class="btn btn-ghost">Done</button>
+      </div>
+      <input id="procFilter" type="text" placeholder="Search running executables..." />
+      <div id="procList" class="proc-grid"></div>
+    </div>
+  </div>
+
+  <!-- CONFIRM PROMOTE TO INDEFINITE MODAL -->
+  <div id="confirmIndefModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-narrow">
+      <div class="modal-header">
+        <h3>Promote Active Lock to ∞ Indefinite</h3>
+      </div>
+      <p class="modal-copy">
+        This removes the countdown timer <strong>permanently</strong>. Once promoted, targeted websites, keywords, and apps cannot be removed, and uninstall is blocked. You will only be able to tighten it by adding more targets.
+      </p>
+      <div class="modal-summary" id="indefSummary"></div>
+      <div class="modal-actions">
+        <button id="btnCancelIndef" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="btnConfirmIndef" class="btn btn-danger" type="button">Promote to ∞ Indefinite</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RULE INSERTION SAFETY REMINDER MODAL -->
+  <div id="ruleReminderModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-narrow">
+      <div class="modal-header">
+        <h3>Test New Rules Safely First</h3>
+      </div>
+      <p class="modal-copy">
+        Before committing strict or long-running rules, test them on a short timer (e.g. <strong>15–30 min</strong>) to make sure your blocklist and keywords don't accidentally block <strong>banking apps, 2FA, work tools, or essential sites</strong>. Once verified, you can prolong an ongoing lock to <strong>∞ Indefinite</strong>.
+      </p>
+      <label class="checkbox-inline">
+        <input id="chkHideRuleReminder" type="checkbox" />
+        <span>Do not show this reminder again</span>
+      </label>
+      <div class="modal-actions">
+        <button id="btnCancelReminder" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="btnConfirmReminder" class="btn btn-primary" type="button">Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

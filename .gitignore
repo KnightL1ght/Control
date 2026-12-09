@@ -1,0 +1,14 @@
+/target
+/dist
+/*.exe
+/Control.exe
+/Control-TestMode.exe
+/DopamineLevel.exe
+**/*.rs.bk
+*.pdb
+*.log
+*.tmp
+.env
+.vscode/
+.idea/
+dl-dev-data/

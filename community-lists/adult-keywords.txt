@@ -1,0 +1,16 @@
+# Control Community List — Adult Content Keywords (Starter)
+# Combine with StevenBlack Porn Hosts or BlockListProject Porn for full domain coverage.
+kw:porn
+kw:xxx
+kw:nsfw
+kw:hentai
+kw:onlyfans
+kw:chaturbate
+kw:xvideos
+kw:pornhub
+kw:xnxx
+kw:redtube
+kw:youporn
+kw:brazzers
+kw:stripchat
+kw:camgirl
