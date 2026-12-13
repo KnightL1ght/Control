@@ -124,10 +124,10 @@ class ControlAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 3. Browser tab inspection (URL bar when not mid-typing + WebView page title)
-        if (pkg in BROWSER_PACKAGES) {
-            if (closingTabInProgress) return
-            val candidates = collectBrowserCandidates(root)
+        // 3. Browser tab inspection (event title + URL bar + BFS WebView title/search/headings)
+        if pkg in BROWSER_PACKAGES {
+            if closingTabInProgress) return
+            val candidates = collectBrowserCandidates(event, root)
             for (candidate in candidates) {
                 val hit = NativeEngine.checkUrl(this, candidate)
                 if (hit != null) {
@@ -144,39 +144,96 @@ class ControlAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Collects browser URL bar text (only when unfocused so typing an exception word like
-     * "spornic" doesn't false-trigger mid-word) plus active WebView title/contentDescription.
+     * Collects high-signal browser candidates across all active windows:
+     * 1) Window-state event title (Chrome broadcasts loaded tab <title> here)
+     * 2) Browser URL bar (unfocused, OR focused if it already looks like a full URL with / or ? or ://)
+     * 3) Breadth-first scan (250 nodes) to reliably reach android.webkit.WebView past Chrome's toolbar,
+     *    capturing WebView <title>, unfocused search EditTexts, and page headings.
      */
-    private fun collectBrowserCandidates(root: AccessibilityNodeInfo): List<String> {
-        val out = mutableListOf<String>()
-        for (viewId in BROWSER_URL_BAR_IDS) {
-            val nodes = root.findAccessibilityNodeInfosByViewId(viewId)
-            if (!nodes.isNullOrEmpty()) {
-                val node = nodes[0]
-                if (!node.isFocused) {
-                    val txt = node.text?.toString()?.trim()
-                    if (!txt.isNullOrBlank()) out.add(txt)
+    private fun collectBrowserCandidates(
+        event: AccessibilityEvent,
+        root: AccessibilityNodeInfo,
+    ): List<String> {
+        val out = LinkedHashSet<String>()
+
+        // 1. Event title on window state changes
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            event.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+            for (t in event.text) {
+                t?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+            }
+        }
+
+        val roots = mutableListOf(root)
+        for (w in windows) {
+            w.root?.let { r -> if (!roots.contains(r)) roots.add(r) }
+        }
+
+        // 2. Browser URL bar across all windows
+        for (r in roots) {
+            for (viewId in BROWSER_URL_BAR_IDS) {
+                val nodes = r.findAccessibilityNodeInfosByViewId(viewId)
+                if (!nodes.isNullOrEmpty()) {
+                    val node = nodes[0]
+                    val txt = node.text?.toString()?.trim().orEmpty()
+                    val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                    val looksLikeFullUrl = txt.contains("://") || txt.contains('/') || txt.contains('?')
+                    if (!node.isFocused || looksLikeFullUrl) {
+                        if (txt.isNotBlank()) out.add(txt)
+                        if (desc.isNotBlank()) out.add(desc)
+                    }
                 }
             }
         }
 
-        // Also inspect WebView page title so scrolling (which hides Chrome's toolbar) cannot bypass
-        val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.addLast(root)
+        // 3. Breadth-First Search (FIFO) to reach android.webkit.WebView past Chrome's toolbar
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.addLast(root)
         var visited = 0
-        while (stack.isNotEmpty() && visited < 45) {
-            val cur = stack.removeLast()
+        var webViewRoot: AccessibilityNodeInfo? = null
+        while (queue.isNotEmpty() && visited < 220) {
+            val cur = queue.removeFirst()
             visited++
             val cls = cur.className?.toString().orEmpty()
             if (cls == "android.webkit.WebView") {
+                webViewRoot = cur
                 cur.text?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
                 cur.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+                break
             }
             for (i in 0 until cur.childCount) {
-                cur.getChild(i)?.let { stack.addLast(it) }
+                cur.getChild(i)?.let { queue.addLast(it) }
             }
         }
-        return out
+
+        // 4. Inspect inside WebView for unfocused search boxes (Google/Bing/YouTube) & headings
+        if (webViewRoot != null) {
+            val wq = ArrayDeque<AccessibilityNodeInfo>()
+            wq.addLast(webViewRoot)
+            var wVisited = 0
+            var headingsFound = 0
+            while (wq.isNotEmpty() && wVisited < 80) {
+                val cur = wq.removeFirst()
+                wVisited++
+                val cls = cur.className?.toString().orEmpty()
+                val isEdit = cls.endsWith("EditText")
+                val isHeading = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && cur.isHeading
+                if (isEdit && !cur.isFocused) {
+                    cur.text?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+                } else if (isHeading && headingsFound < 6) {
+                    val t = cur.text?.toString()?.trim()
+                    if (!t.isNullOrBlank()) {
+                        out.add(t)
+                        headingsFound++
+                    }
+                }
+                for (i in 0 until cur.childCount) {
+                    cur.getChild(i)?.let { wq.addLast(it) }
+                }
+            }
+        }
+
+        return out.toList()
     }
 
     /**

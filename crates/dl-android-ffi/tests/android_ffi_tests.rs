@@ -133,12 +133,14 @@ fn protected_packages_settings_tamper_and_keyword_exceptions() {
     ));
 
     let domains = BTreeSet::from(["reddit.com".to_string()]);
-    let keywords = BTreeSet::from(["porn".to_string()]);
+    let keywords = BTreeSet::from(["porn".to_string(), "bad word".to_string()]);
     let exceptions = BTreeSet::from(["spornic".to_string()]);
 
     // Mask-before-match: spornic allowed, porn blocked, spornic + porn blocked
     assert!(url_or_text_blocked("https://example.ro/ulei-spornic", &domains, &keywords, &exceptions).is_none());
     assert!(url_or_text_blocked("https://google.com/search?q=free+porn+video", &domains, &keywords, &exceptions).is_some());
+    assert!(url_or_text_blocked("https://example.com/watch?q=bad%20word", &domains, &keywords, &exceptions).is_some());
+    assert!(url_or_text_blocked("https://site.com/path/porn-clip", &domains, &keywords, &exceptions).is_some());
     assert!(url_or_text_blocked("spornic and porn together", &domains, &keywords, &exceptions).is_some());
     assert!(url_or_text_blocked("https://old.reddit.com/r/all", &domains, &keywords, &exceptions).is_some());
 }

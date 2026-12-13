@@ -123,25 +123,71 @@ pub fn url_or_text_blocked(
         }
     }
 
-    // 2. Mask-before-match keyword exceptions
+    // 2. Mask-before-match keyword exceptions (check both raw and URL-decoded forms)
     if !keywords.is_empty() {
-        let mut masked = lower.clone();
-        // Sort longest exception first so overlapping exceptions mask cleanly
         let mut ex_sorted: Vec<&String> = exceptions.iter().collect();
         ex_sorted.sort_by_key(|a| std::cmp::Reverse(a.len()));
-        for ex in ex_sorted {
-            if !ex.is_empty() {
-                masked = masked.replace(ex.as_str(), "\u{1F}");
+
+        let decoded = decode_url_for_matching(&lower);
+        let forms = if decoded != lower {
+            vec![lower, decoded]
+        } else {
+            vec![lower]
+        };
+
+        for form in forms {
+            let mut masked = form;
+            for ex in &ex_sorted {
+                if !ex.is_empty() {
+                    masked = masked.replace(ex.as_str(), "\u{1F}");
+                }
             }
-        }
-        for kw in keywords {
-            if !kw.is_empty() && masked.contains(kw.as_str()) {
-                return Some(format!("keyword:{}", kw));
+            for kw in keywords {
+                if !kw.is_empty() && masked.contains(kw.as_str()) {
+                    return Some(format!("keyword:{}", kw));
+                }
             }
         }
     }
 
     None
+}
+
+fn decode_url_for_matching(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_lowercase()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn extract_url_host(lower: &str) -> Option<String> {
