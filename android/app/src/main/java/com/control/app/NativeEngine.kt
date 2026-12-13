@@ -11,7 +11,6 @@ import java.io.File
  */
 object NativeEngine {
     init {
-        System.loadLibrary("dl_android_ffi")
         System.loadLibrary("control_jni")
     }
 
