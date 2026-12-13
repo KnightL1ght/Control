@@ -125,8 +125,8 @@ class ControlAccessibilityService : AccessibilityService() {
         }
 
         // 3. Browser tab inspection (event title + URL bar + BFS WebView title/search/headings)
-        if pkg in BROWSER_PACKAGES {
-            if closingTabInProgress) return
+        if (pkg in BROWSER_PACKAGES) {
+            if (closingTabInProgress) return
             val candidates = collectBrowserCandidates(event, root)
             for (candidate in candidates) {
                 val hit = NativeEngine.checkUrl(this, candidate)
