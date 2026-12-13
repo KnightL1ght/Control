@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
@@ -17,7 +18,7 @@ import com.control.app.ui.BlockedOverlayActivity
  * tamper screens. Uses the Rust `dl-android-ffi` engine for immutability & keyword exceptions.
  *
  * When a browser tab matches a blocked domain or keyword, closes ONLY the offending tab
- * (via Tab Switcher close button, with about:blank / Back fallback) instead of closing the browser.
+ * via the browser's Tab Switcher (polling across animation frames so it never minimizes Chrome).
  */
 class ControlAccessibilityService : AccessibilityService() {
 
@@ -30,6 +31,8 @@ class ControlAccessibilityService : AccessibilityService() {
     private var closingTabInProgress: Boolean = false
 
     companion object {
+        private const val TAG = "ControlAcc"
+
         @Volatile
         var isRunning: Boolean = false
             private set
@@ -75,6 +78,8 @@ class ControlAccessibilityService : AccessibilityService() {
 
         private val TAB_CLOSE_BUTTON_IDS = listOf(
             "com.android.chrome:id/action_button",
+            "com.android.chrome:id/close_button",
+            "com.android.chrome:id/tab_close_button",
             "com.chrome.beta:id/action_button",
             "com.brave.browser:id/action_button",
             "com.microsoft.emmx:id/action_button",
@@ -88,6 +93,7 @@ class ControlAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         isRunning = true
         NativeEngine.ensureInitialized(this)
+        Log.i(TAG, "ControlAccessibilityService connected")
     }
 
     override fun onDestroy() {
@@ -125,7 +131,8 @@ class ControlAccessibilityService : AccessibilityService() {
             for (candidate in candidates) {
                 val hit = NativeEngine.checkUrl(this, candidate)
                 if (hit != null) {
-                    closeOffendingBrowserTab(root, pkg, hit)
+                    Log.i(TAG, "Matched blocked browser tab: hit=$hit pkg=$pkg")
+                    closeOffendingBrowserTab(root, hit)
                     return
                 }
             }
@@ -173,12 +180,11 @@ class ControlAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Closes ONLY the offending tab in the browser without killing the whole browser session.
-     * Strategy:
-     *  1) Click browser's tab_switcher_button -> click the matching tab's close button.
-     *  2) Fallback: replace URL bar with about:blank + IME Enter, or GLOBAL_ACTION_BACK + overlay.
+     * Closes ONLY the offending tab in the browser without minimizing Chrome to Home.
+     * Clicks tab_switcher_button and polls every 120ms (up to 8 attempts) until Chrome's
+     * Tab Grid finishes animating and exposes the tab close button.
      */
-    private fun closeOffendingBrowserTab(root: AccessibilityNodeInfo, pkg: String, hit: String) {
+    private fun closeOffendingBrowserTab(root: AccessibilityNodeInfo, hit: String) {
         val now = System.currentTimeMillis()
         if (now - lastBlockTs < 1500L) return
         lastBlockTs = now
@@ -186,39 +192,45 @@ class ControlAccessibilityService : AccessibilityService() {
 
         val switcherBtn = findFirstClickableNode(root, TAB_SWITCHER_BUTTON_IDS)
         if (switcherBtn != null) {
-            switcherBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            mainHandler.postDelayed({
-                try {
-                    val closed = closeMatchingTabsInSwitcher()
-                    if (closed) {
-                        Toast.makeText(
-                            this,
-                            "Control closed blocked tab ($hit)",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    } else {
-                        // Return from tab switcher and fallback cleanly
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                        enforceAppBlock("Blocked website/keyword ($hit)")
-                    }
-                } finally {
-                    mainHandler.postDelayed({ closingTabInProgress = false }, 500L)
-                }
-            }, 300L)
+            val clicked = switcherBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            Log.i(TAG, "Clicked tab_switcher_button=$clicked for hit=$hit")
+            mainHandler.postDelayed({ attemptCloseInSwitcher(hit, 1, 8) }, 150L)
             return
         }
 
-        // Fallback for Custom Tabs / browsers without tab_switcher_button
+        // Fallback for Custom Tabs / browsers without tab_switcher_button (never minimize Chrome)
         if (!navigateUrlBarToBlank(root)) {
             performGlobalAction(GLOBAL_ACTION_BACK)
-            enforceAppBlock("Blocked website/keyword ($hit)")
-        } else {
-            Toast.makeText(this, "Control blocked tab ($hit)", Toast.LENGTH_SHORT).show()
         }
+        Toast.makeText(this, "Control blocked tab ($hit)", Toast.LENGTH_SHORT).show()
         mainHandler.postDelayed({ closingTabInProgress = false }, 700L)
     }
 
-    private fun closeMatchingTabsInSwitcher(): Boolean {
+    private fun attemptCloseInSwitcher(hit: String, attempt: Int, maxAttempts: Int) {
+        val closed = closeMatchingTabsInSwitcher(allowFallbackSelected = attempt >= 3)
+        Log.i(TAG, "Tab switcher close attempt=$attempt/$maxAttempts closed=$closed hit=$hit")
+        if (closed) {
+            Toast.makeText(this, "Control closed blocked tab ($hit)", Toast.LENGTH_SHORT).show()
+            mainHandler.postDelayed({ closingTabInProgress = false }, 500L)
+            return
+        }
+        if (attempt < maxAttempts) {
+            mainHandler.postDelayed({ attemptCloseInSwitcher(hit, attempt + 1, maxAttempts) }, 120L)
+        } else {
+            // Do NOT minimize Chrome via GLOBAL_ACTION_HOME; navigate back cleanly
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            mainHandler.postDelayed({
+                rootInActiveWindow?.let { r ->
+                    if (!navigateUrlBarToBlank(r)) {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    }
+                }
+                closingTabInProgress = false
+            }, 250L)
+        }
+    }
+
+    private fun closeMatchingTabsInSwitcher(allowFallbackSelected: Boolean): Boolean {
         val roots = mutableListOf<AccessibilityNodeInfo>()
         rootInActiveWindow?.let { roots.add(it) }
         for (w in windows) {
@@ -228,31 +240,44 @@ class ControlAccessibilityService : AccessibilityService() {
         val closeButtons = mutableListOf<AccessibilityNodeInfo>()
         for (r in roots) {
             for (id in TAB_CLOSE_BUTTON_IDS) {
-                r.findAccessibilityNodeInfosByViewId(id)?.let { closeButtons.addAll(it) }
+                r.findAccessibilityNodeInfosByViewId(id)?.let { list ->
+                    for (node in list) {
+                        if (node.isVisibleToUser && node.isClickable) {
+                            closeButtons.add(node)
+                        }
+                    }
+                }
             }
             if (closeButtons.isEmpty()) {
-                collectCloseButtonsByDesc(r, closeButtons, 80)
+                collectCloseButtonsByDesc(r, closeButtons, 100)
             }
         }
         if (closeButtons.isEmpty()) return false
 
-        // Pass 1: Close every tab whose close-button description or parent card matches a blocked rule
+        // Pass 1: Close every tab whose close-button description or tab card text matches a blocked rule
         var closedAny = false
         for (btn in closeButtons) {
             val desc = btn.contentDescription?.toString().orEmpty()
-            val parentText = btn.parent?.let { collectSummaryText(it, 8) }.orEmpty()
-            val combined = "$desc $parentText"
+            val parentText = btn.parent?.let { collectSummaryText(it, 10) }.orEmpty()
+            val grandParentText = btn.parent?.parent?.let { collectSummaryText(it, 14) }.orEmpty()
+            val combined = "$desc $parentText $grandParentText"
             if (NativeEngine.checkUrl(this, combined) != null) {
                 if (btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    Log.i(TAG, "Closed matching tab card via Pass 1: desc=$desc")
                     closedAny = true
                 }
             }
         }
         if (closedAny) return true
 
-        // Pass 2: If URL matched but tab title/locale didn't contain the keyword, close the selected/first tab
-        val selected = closeButtons.firstOrNull { it.parent?.isSelected == true } ?: closeButtons.first()
-        return selected.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        // Pass 2 (after attempt 3 so titles have populated): close the selected or newest (last) tab
+        if (!allowFallbackSelected) return false
+        val target = closeButtons.firstOrNull {
+            it.isSelected || it.parent?.isSelected == true || it.parent?.parent?.isSelected == true
+        } ?: closeButtons.last()
+        val ok = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        Log.i(TAG, "Closed active/newest tab via Pass 2: ok=$ok totalButtons=${closeButtons.size}")
+        return ok
     }
 
     private fun collectCloseButtonsByDesc(
@@ -267,7 +292,7 @@ class ControlAccessibilityService : AccessibilityService() {
             val cur = stack.removeLast()
             visited++
             val desc = cur.contentDescription?.toString()?.lowercase().orEmpty()
-            if (cur.isClickable && desc.contains("close") && desc.contains("tab")) {
+            if (cur.isVisibleToUser && cur.isClickable && desc.contains("close") && desc.contains("tab")) {
                 out.add(cur)
             }
             for (i in 0 until cur.childCount) {
