@@ -1,11 +1,12 @@
-use chrono::{Local, Utc};
+use chrono::{DateTime, FixedOffset, Local, Utc};
 use dl_core::{
     apply_mutation, compute_list_sha256, compute_pending_diff, evaluate_with_remote,
     merge_monotonic_union, parse_community_list_safe, parse_website_entry,
     prune_expired_instant_locks, tick_instant_locks, AppState, AppTarget, AuditKind, BlockMode,
     CachedRemoteList, ClockGuard, DomainTarget, EnforcementSnapshot, HardcoreSettings,
-    KeywordTarget, LocalTimeContext, RemoteListCache, RemoteListSubscription, ScheduleRule,
-    StateCommand, StateStore, UsageLimitRule, UsageTracker, WebsiteEntry,
+    KeywordTarget, LocalTimeContext, RemoteListCache, RemoteListSubscription, RepeatPattern,
+    ScheduleRule, StateCommand, StateStore, TimeWindow, UsageLimitRule, UsageTracker, WebsiteEntry,
+    WeekdayMask,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -78,6 +79,26 @@ enum AndroidCommand {
     UpsertSchedule {
         rule: ScheduleRule,
     },
+    SaveSchedule {
+        #[serde(default)]
+        id: Option<Uuid>,
+        name: String,
+        #[serde(default = "default_true")]
+        enabled: bool,
+        days_mask: u8,
+        start_minute: u16,
+        end_minute: u16,
+        #[serde(default)]
+        all_day: bool,
+        #[serde(default)]
+        apps: Vec<String>,
+        #[serde(default)]
+        domains: Vec<String>,
+        #[serde(default)]
+        keywords: Vec<String>,
+        #[serde(default)]
+        hardcore: bool,
+    },
     DeleteSchedule {
         id: Uuid,
     },
@@ -114,6 +135,7 @@ pub struct AndroidEngine {
     pub boot_id: u64,
     pub last_persist: Instant,
     pub last_ntp_utc: Option<i64>,
+    pub tz_offset_secs: i32,
 }
 
 impl AndroidEngine {
@@ -147,7 +169,8 @@ impl AndroidEngine {
             }
         }
 
-        let ctx = local_time_ctx();
+        let tz_offset_secs = Local::now().offset().local_minus_utc();
+        let ctx = local_time_ctx_from_utc(reading.effective_utc, tz_offset_secs);
         let snapshot = evaluate_with_remote(&state, reading.effective_utc, &ctx, &remote_entries);
 
         let mut eng = Self {
@@ -160,9 +183,21 @@ impl AndroidEngine {
             boot_id,
             last_persist: Instant::now(),
             last_ntp_utc: None,
+            tz_offset_secs,
         };
         let _ = eng.persist_now();
         Ok(eng)
+    }
+
+    pub fn set_tz_offset_secs(&mut self, offset_secs: i32) {
+        self.tz_offset_secs = offset_secs.clamp(-43_200, 50_400);
+        let ctx = self.local_time_ctx();
+        self.snapshot =
+            evaluate_with_remote(&self.state, self.effective_utc, &ctx, &self.remote_entries);
+    }
+
+    fn local_time_ctx(&self) -> LocalTimeContext {
+        local_time_ctx_from_utc(self.effective_utc, self.tz_offset_secs)
     }
 
     pub fn tick(
@@ -195,7 +230,7 @@ impl AndroidEngine {
         let running: Vec<String> = foreground_pkg
             .map(|p| vec![p.trim().to_ascii_lowercase()])
             .unwrap_or_default();
-        let local_day = Local::now().format("%Y-%m-%d").to_string();
+        let local_day = local_day_string(self.effective_utc, self.tz_offset_secs);
         UsageTracker::tick(
             &mut self.state,
             &local_day,
@@ -205,7 +240,7 @@ impl AndroidEngine {
             self.effective_utc,
         );
 
-        let ctx = local_time_ctx();
+        let ctx = self.local_time_ctx();
         let prev_locked = self.snapshot.is_locked;
         self.snapshot =
             evaluate_with_remote(&self.state, self.effective_utc, &ctx, &self.remote_entries);
@@ -417,6 +452,57 @@ impl AndroidEngine {
                     StateCommand::CreateSchedule(rule)
                 }
             }
+            AndroidCommand::SaveSchedule {
+                id,
+                name,
+                enabled,
+                days_mask,
+                start_minute,
+                end_minute,
+                all_day,
+                apps,
+                domains,
+                keywords,
+                hardcore,
+            } => {
+                let mask = WeekdayMask(days_mask & WeekdayMask::ALL);
+                if mask.0 == 0 {
+                    return Err("Select at least one day of the week".into());
+                }
+                let windows = if all_day {
+                    Vec::new()
+                } else {
+                    let Some(w) = TimeWindow::new(start_minute, end_minute) else {
+                        return Err("Start and end time must be different valid times".into());
+                    };
+                    vec![w]
+                };
+                let (doms, kws) = parse_domains_and_keywords(&domains, &keywords);
+                let rule_id = id.unwrap_or_else(Uuid::new_v4);
+                let rule = ScheduleRule {
+                    id: rule_id,
+                    name: if name.trim().is_empty() {
+                        "Scheduled Lockout".into()
+                    } else {
+                        name.trim().to_string()
+                    },
+                    enabled,
+                    repeat: RepeatPattern::Weekly,
+                    all_day,
+                    days: mask,
+                    windows,
+                    apps: apps.iter().filter_map(AppTarget::new).collect(),
+                    app_mode: BlockMode::Blocklist,
+                    domains: doms,
+                    keywords: kws,
+                    hardcore,
+                };
+                if self.state.schedules.iter().any(|s| s.id == rule.id) {
+                    StateCommand::UpdateSchedule(rule)
+                } else {
+                    StateCommand::CreateSchedule(rule)
+                }
+            }
             AndroidCommand::DeleteSchedule { id } => StateCommand::DeleteSchedule(id),
             AndroidCommand::UpsertUsageLimit { rule } => {
                 if self.state.usage_limits.iter().any(|u| u.id == rule.id) {
@@ -445,7 +531,7 @@ impl AndroidEngine {
             }
         };
 
-        let ctx = local_time_ctx();
+        let ctx = self.local_time_ctx();
         self.snapshot =
             evaluate_with_remote(&self.state, self.effective_utc, &ctx, &self.remote_entries);
         apply_mutation(&mut self.state, &self.snapshot, self.effective_utc, state_cmd)
@@ -578,7 +664,7 @@ impl AndroidEngine {
             format!("Approved update for '{}' ({} domains, {} keywords)", name, dom_c, kw_c),
         );
 
-        let ctx = local_time_ctx();
+        let ctx = self.local_time_ctx();
         self.snapshot =
             evaluate_with_remote(&self.state, self.effective_utc, &ctx, &self.remote_entries);
         let _ = self.persist_now();
@@ -610,8 +696,28 @@ impl AndroidEngine {
     }
 }
 
-fn local_time_ctx() -> LocalTimeContext {
-    LocalTimeContext::from_naive(Local::now().naive_local())
+fn default_true() -> bool {
+    true
+}
+
+fn local_time_ctx_from_utc(utc_secs: i64, tz_offset_secs: i32) -> LocalTimeContext {
+    let offset = FixedOffset::east_opt(tz_offset_secs)
+        .unwrap_or_else(|| FixedOffset::east_opt(0).expect("utc"));
+    let dt = DateTime::<Utc>::from_timestamp(utc_secs, 0)
+        .unwrap_or_else(Utc::now)
+        .with_timezone(&offset)
+        .naive_local();
+    LocalTimeContext::from_naive(dt)
+}
+
+fn local_day_string(utc_secs: i64, tz_offset_secs: i32) -> String {
+    let offset = FixedOffset::east_opt(tz_offset_secs)
+        .unwrap_or_else(|| FixedOffset::east_opt(0).expect("utc"));
+    DateTime::<Utc>::from_timestamp(utc_secs, 0)
+        .unwrap_or_else(Utc::now)
+        .with_timezone(&offset)
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 fn parse_domains_and_keywords(

@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import java.io.File
+import java.util.TimeZone
 
 /**
  * Thread-safe JNI singleton wrapping the Rust `dl-android-ffi` engine (`libdl_android_ffi.so`).
@@ -35,6 +36,10 @@ object NativeEngine {
                     Settings.Secure.getString(appCtx.contentResolver, Settings.Secure.ANDROID_ID)
                 }.getOrNull().orEmpty().ifBlank { "${Build.BRAND}-${Build.MODEL}" }
                 handle = nativeInit(dir.absolutePath, salt, SystemClock.elapsedRealtime())
+                if (handle != 0L) {
+                    val offsetSecs = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
+                    nativeSetTzOffset(handle, offsetSecs)
+                }
             }
             return handle
         }
@@ -43,6 +48,8 @@ object NativeEngine {
     fun tick(context: Context, foregroundPkg: String? = null, ntpUtc: Long = 0L): String {
         val h = ensureInitialized(context)
         synchronized(lock) {
+            val offsetSecs = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
+            nativeSetTzOffset(h, offsetSecs)
             return nativeTick(h, SystemClock.elapsedRealtime(), foregroundPkg, ntpUtc) ?: "{}"
         }
     }
@@ -118,6 +125,7 @@ object NativeEngine {
 
     @JvmStatic private external fun nativeInit(dataDir: String, deviceSalt: String, uptimeMs: Long): Long
     @JvmStatic private external fun nativeFree(handle: Long)
+    @JvmStatic private external fun nativeSetTzOffset(handle: Long, offsetSecs: Int)
     @JvmStatic private external fun nativeTick(handle: Long, uptimeMs: Long, foregroundPkg: String?, ntpUtc: Long): String?
     @JvmStatic private external fun nativeStatusJson(handle: Long): String?
     @JvmStatic private external fun nativeStateJson(handle: Long): String?

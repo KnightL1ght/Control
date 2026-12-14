@@ -32,6 +32,15 @@ Java_com_control_app_NativeEngine_nativeFree(JNIEnv* env, jclass clazz, jlong ha
     control_engine_free((AndroidEngine*)(uintptr_t)handle);
 }
 
+JNIEXPORT void JNICALL
+Java_com_control_app_NativeEngine_nativeSetTzOffset(
+    JNIEnv* env, jclass clazz, jlong handle, jint offsetSecs
+) {
+    (void)env;
+    (void)clazz;
+    control_engine_set_tz_offset((AndroidEngine*)(uintptr_t)handle, (int32_t)offsetSecs);
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_control_app_NativeEngine_nativeTick(
     JNIEnv* env, jclass clazz, jlong handle, jlong uptimeMs, jstring foregroundPkg, jlong ntpUtc

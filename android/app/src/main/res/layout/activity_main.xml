@@ -207,6 +207,215 @@
                 android:textColor="@color/obsidian_bg" />
         </LinearLayout>
 
+        <!-- Scheduled Lockouts (Work Hours / Days of Week) Card -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@color/obsidian_surface"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Scheduled Lockouts (Work Hours)"
+                android:textColor="@color/alabaster_text"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Automatically lock selected apps &amp; sites during chosen days and hours."
+                android:textColor="@color/muted_text"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/etScheduleName"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:hint="Schedule name (e.g. Work Hours)"
+                android:text="Work Hours"
+                android:textColor="@color/alabaster_text"
+                android:textColorHint="@color/muted_text" />
+
+            <!-- 7 Weekday Toggle Buttons -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnDayMon"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="3dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:padding="0dp"
+                    android:text="M"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnDayTue"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="3dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:padding="0dp"
+                    android:text="T"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnDayWed"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="3dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:padding="0dp"
+                    android:text="W"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnDayThu"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="3dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:padding="0dp"
+                    android:text="T"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnDayFri"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="3dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:padding="0dp"
+                    android:text="F"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnDaySat"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="3dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:padding="0dp"
+                    android:text="S"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnDaySun"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:padding="0dp"
+                    android:text="S"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- Start & End Time Pickers -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnStartTime"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Start: 09:00" />
+
+                <Space
+                    android:layout_width="8dp"
+                    android:layout_height="1dp" />
+
+                <Button
+                    android:id="@+id/btnEndTime"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="End: 17:00" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnPickScheduleApps"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Pick Apps for Schedule (Searchable)" />
+
+            <TextView
+                android:id="@+id/tvSelectedScheduleApps"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="No apps selected"
+                android:textColor="@color/muted_text"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/etScheduleDomainsKeywords"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:hint="Websites &amp; keywords (e.g. instagram.com, tiktok.com, reels)"
+                android:textColor="@color/alabaster_text"
+                android:textColorHint="@color/muted_text" />
+
+            <CheckBox
+                android:id="@+id/cbScheduleHardcore"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Hardcore mode during schedule"
+                android:textColor="@color/alabaster_text" />
+
+            <Button
+                android:id="@+id/btnSaveSchedule"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:backgroundTint="@color/accent_amber"
+                android:text="Save Schedule"
+                android:textColor="@color/obsidian_bg" />
+
+            <LinearLayout
+                android:id="@+id/llSchedulesList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="vertical" />
+        </LinearLayout>
+
         <!-- Keyword Exceptions Card -->
         <LinearLayout
             android:layout_width="match_parent"

@@ -77,6 +77,20 @@ pub unsafe extern "C" fn control_engine_tick(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn control_engine_set_tz_offset(
+    engine: *mut AndroidEngine,
+    offset_secs: i32,
+) {
+    if engine.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let eng = &mut *engine;
+        eng.set_tz_offset_secs(offset_secs);
+    }));
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn control_engine_status_json(engine: *mut AndroidEngine) -> *mut c_char {
     if engine.is_null() {
         return std::ptr::null_mut();

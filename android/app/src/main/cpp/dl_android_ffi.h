@@ -9,6 +9,7 @@ typedef struct AndroidEngine AndroidEngine;
 
 AndroidEngine* control_engine_new(const char* data_dir, const char* device_salt, uint64_t uptime_ms);
 void control_engine_free(AndroidEngine* engine);
+void control_engine_set_tz_offset(AndroidEngine* engine, int32_t offset_secs);
 char* control_engine_tick(AndroidEngine* engine, uint64_t uptime_ms, const char* foreground_pkg, int64_t ntp_utc);
 char* control_engine_status_json(AndroidEngine* engine);
 char* control_engine_state_json(AndroidEngine* engine);

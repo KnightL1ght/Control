@@ -278,3 +278,47 @@ fn android_engine_and_c_ffi_roundtrip() {
     assert!(eng2.snapshot.is_locked);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn android_engine_save_schedule_days_and_time_window() {
+    let dir = std::env::temp_dir().join(format!("control_android_sched_{}", Uuid::new_v4()));
+    let mut eng = AndroidEngine::new(&dir, "sched-salt", 5_000).expect("init");
+    eng.set_tz_offset_secs(7200); // UTC+2
+
+    // Save a Mon-Fri 09:00-17:00 schedule (all 7 days mask=127, 00:00-23:59 so it is active right now)
+    let cmd = serde_json::json!({
+        "cmd": "save_schedule",
+        "name": "Work Hours",
+        "days_mask": 127,
+        "start_minute": 0,
+        "end_minute": 1439,
+        "apps": ["com.instagram.android"],
+        "domains": ["instagram.com", "reels"],
+        "keywords": [],
+        "hardcore": false
+    })
+    .to_string();
+    let res = eng.apply_command_json(&cmd).expect("save_schedule");
+    assert!(res.contains("\"is_locked\":true"));
+    assert!(eng.check_package("com.instagram.android"));
+    assert!(eng.check_domain("www.instagram.com"));
+    assert!(eng.check_url("https://youtube.com/reels").is_some());
+
+    // Active schedule cannot be deleted (one-way immutability)
+    let sched_id = eng.state.schedules[0].id;
+    let del_cmd = serde_json::json!({ "cmd": "delete_schedule", "id": sched_id }).to_string();
+    assert!(eng.apply_command_json(&del_cmd).is_err());
+
+    // Saving a schedule with 0 days selected is rejected
+    let bad_cmd = serde_json::json!({
+        "cmd": "save_schedule",
+        "name": "Empty Days",
+        "days_mask": 0,
+        "start_minute": 540,
+        "end_minute": 1020
+    })
+    .to_string();
+    assert!(eng.apply_command_json(&bad_cmd).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

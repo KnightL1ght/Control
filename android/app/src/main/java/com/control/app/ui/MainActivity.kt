@@ -1,8 +1,10 @@
 package com.control.app.ui
 
 import android.app.AlertDialog
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
@@ -37,8 +39,13 @@ import java.util.UUID
 class MainActivity : AppCompatActivity() {
 
     private val selectedPackages = linkedSetOf<String>()
+    private val selectedSchedulePackages = linkedSetOf<String>()
+    private var selectedScheduleDays: Int = 0b0001_1111 // Mon-Fri default
+    private var scheduleStartMinute: Int = 9 * 60 // 09:00
+    private var scheduleEndMinute: Int = 17 * 60 // 17:00
     private var activeLockId: String? = null
     private var pendingListId: String? = null
+    private var lastSchedulesFingerprint: String = ""
     private val uiHandler = Handler(Looper.getMainLooper())
 
     private val vpnPermissionLauncher = registerForActivityResult(
@@ -79,11 +86,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
         findViewById<Button>(R.id.btnPickApps).setOnClickListener {
-            openSearchableAppPicker()
+            openSearchableAppPicker(selectedPackages) { updateSelectedAppsLabel() }
         }
         findViewById<Button>(R.id.btnStartLock).setOnClickListener {
             startInstantLock()
         }
+        setupScheduleControls()
         findViewById<Button>(R.id.btnExtend1h).setOnClickListener {
             val id = activeLockId ?: return@setOnClickListener
             val cmd = JSONObject()
@@ -234,7 +242,134 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun openSearchableAppPicker() {
+    private fun setupScheduleControls() {
+        val dayButtonIds = listOf(
+            R.id.btnDayMon,
+            R.id.btnDayTue,
+            R.id.btnDayWed,
+            R.id.btnDayThu,
+            R.id.btnDayFri,
+            R.id.btnDaySat,
+            R.id.btnDaySun,
+        )
+        dayButtonIds.forEachIndexed { idx, btnId ->
+            findViewById<Button>(btnId).setOnClickListener {
+                selectedScheduleDays = selectedScheduleDays xor (1 shl idx)
+                refreshDayButtons()
+            }
+        }
+        refreshDayButtons()
+
+        findViewById<Button>(R.id.btnStartTime).setOnClickListener {
+            val h = scheduleStartMinute / 60
+            val m = scheduleStartMinute % 60
+            TimePickerDialog(this, { _, hour, minute ->
+                scheduleStartMinute = hour * 60 + minute
+                refreshTimeButtons()
+            }, h, m, true).show()
+        }
+        findViewById<Button>(R.id.btnEndTime).setOnClickListener {
+            val h = scheduleEndMinute / 60
+            val m = scheduleEndMinute % 60
+            TimePickerDialog(this, { _, hour, minute ->
+                scheduleEndMinute = hour * 60 + minute
+                refreshTimeButtons()
+            }, h, m, true).show()
+        }
+        refreshTimeButtons()
+
+        findViewById<Button>(R.id.btnPickScheduleApps).setOnClickListener {
+            openSearchableAppPicker(selectedSchedulePackages) { updateSelectedScheduleAppsLabel() }
+        }
+        findViewById<Button>(R.id.btnSaveSchedule).setOnClickListener {
+            saveSchedule()
+        }
+    }
+
+    private fun refreshDayButtons() {
+        val dayButtonIds = listOf(
+            R.id.btnDayMon,
+            R.id.btnDayTue,
+            R.id.btnDayWed,
+            R.id.btnDayThu,
+            R.id.btnDayFri,
+            R.id.btnDaySat,
+            R.id.btnDaySun,
+        )
+        val amber = ContextCompat.getColor(this, R.color.accent_amber)
+        val obsidianBg = ContextCompat.getColor(this, R.color.obsidian_bg)
+        val mutedBg = ContextCompat.getColor(this, R.color.obsidian_border)
+        val lightText = ContextCompat.getColor(this, R.color.alabaster_text)
+
+        dayButtonIds.forEachIndexed { idx, btnId ->
+            val btn = findViewById<Button>(btnId)
+            val active = (selectedScheduleDays and (1 shl idx)) != 0
+            btn.backgroundTintList = ColorStateList.valueOf(if (active) amber else mutedBg)
+            btn.setTextColor(if (active) obsidianBg else lightText)
+        }
+    }
+
+    private fun refreshTimeButtons() {
+        findViewById<Button>(R.id.btnStartTime).text = "Start: ${formatMinute(scheduleStartMinute)}"
+        findViewById<Button>(R.id.btnEndTime).text = "End: ${formatMinute(scheduleEndMinute)}"
+    }
+
+    private fun formatMinute(totalMin: Int): String {
+        val h = (totalMin / 60).coerceIn(0, 23)
+        val m = (totalMin % 60).coerceIn(0, 59)
+        return String.format("%02d:%02d", h, m)
+    }
+
+    private fun formatDaysMask(mask: Int): String {
+        if (mask == 0b0111_1111) return "Every day"
+        if (mask == 0b0001_1111) return "Mon–Fri"
+        if (mask == 0b0110_0000) return "Sat–Sun"
+        val names = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+        val picked = names.filterIndexed { idx, _ -> (mask and (1 shl idx)) != 0 }
+        return if (picked.isEmpty()) "No days" else picked.joinToString(", ")
+    }
+
+    private fun saveSchedule() {
+        if (selectedScheduleDays == 0) {
+            toast("Select at least one day of the week")
+            return
+        }
+        if (scheduleStartMinute == scheduleEndMinute) {
+            toast("Start time and end time must be different")
+            return
+        }
+        val name = findViewById<EditText>(R.id.etScheduleName).text.toString().trim()
+            .ifBlank { "Work Hours" }
+        val rawWeb = findViewById<EditText>(R.id.etScheduleDomainsKeywords).text.toString()
+        val entries = rawWeb.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        if (selectedSchedulePackages.isEmpty() && entries.isEmpty()) {
+            toast("Pick at least one app or enter a website/keyword to block")
+            return
+        }
+        val hardcore = findViewById<CheckBox>(R.id.cbScheduleHardcore).isChecked
+
+        val cmd = JSONObject()
+            .put("cmd", "save_schedule")
+            .put("name", name)
+            .put("enabled", true)
+            .put("days_mask", selectedScheduleDays)
+            .put("start_minute", scheduleStartMinute)
+            .put("end_minute", scheduleEndMinute)
+            .put("apps", JSONArray(selectedSchedulePackages.toList()))
+            .put("domains", JSONArray(entries))
+            .put("keywords", JSONArray())
+            .put("hardcore", hardcore)
+            .toString()
+        if (handleCmdResult(NativeEngine.applyCommand(this, cmd), "Saved schedule '$name'")) {
+            lastSchedulesFingerprint = ""
+            refreshUi()
+        }
+    }
+
+    private fun openSearchableAppPicker(
+        targetSet: LinkedHashSet<String>,
+        onUpdated: () -> Unit,
+    ) {
         val pm = packageManager
         val installed = pm.getInstalledApplications(0)
             .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != packageName }
@@ -258,15 +393,15 @@ class MainActivity : AppCompatActivity() {
 
         fun syncChecks() {
             for (i in filtered.indices) {
-                listView.setItemChecked(i, selectedPackages.contains(filtered[i].second))
+                listView.setItemChecked(i, targetSet.contains(filtered[i].second))
             }
         }
         syncChecks()
 
         listView.setOnItemClickListener { _, _, pos, _ ->
             val pkg = filtered[pos].second
-            if (listView.isItemChecked(pos)) selectedPackages.add(pkg) else selectedPackages.remove(pkg)
-            updateSelectedAppsLabel()
+            if (listView.isItemChecked(pos)) targetSet.add(pkg) else targetSet.remove(pkg)
+            onUpdated()
         }
 
         searchBox.addTextChangedListener(object : TextWatcher {
@@ -303,6 +438,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateSelectedScheduleAppsLabel() {
+        val tv = findViewById<TextView>(R.id.tvSelectedScheduleApps)
+        tv.text = if (selectedSchedulePackages.isEmpty()) {
+            "No apps selected"
+        } else {
+            "Selected (${selectedSchedulePackages.size}): ${selectedSchedulePackages.joinToString(", ")}"
+        }
+    }
+
     private fun refreshUi() {
         val status = runCatching { JSONObject(NativeEngine.statusJson(this)) }.getOrNull() ?: return
         val state = runCatching { JSONObject(NativeEngine.stateJson(this)) }.getOrNull()
@@ -328,11 +472,19 @@ class MainActivity : AppCompatActivity() {
         val domCount = status.optInt("blocked_domains_count", 0)
         val kwCount = status.optInt("blocked_keywords_count", 0)
         val appCount = status.optJSONArray("blocked_apps")?.length() ?: 0
-        tvDetails.text = if (locked) {
-            "Blocking $appCount apps, $domCount domains, $kwCount keywords."
-        } else {
-            "No active lockout. Rules and exceptions can be configured."
+        val activeNamesArr = status.optJSONArray("active_lock_names")
+        val activeNames = mutableListOf<String>()
+        if (activeNamesArr != null) {
+            for (i in 0 until activeNamesArr.length()) activeNames.add(activeNamesArr.getString(i))
         }
+        tvDetails.text = if (locked) {
+            val prefix = if (activeNames.isNotEmpty()) "Active: ${activeNames.joinToString(", ")}\n" else ""
+            "${prefix}Blocking $appCount apps, $domCount domains, $kwCount keywords."
+        } else {
+            "No active lockout. Rules and schedules can be configured."
+        }
+
+        renderSchedules(state?.optJSONArray("schedules"), activeNames.toSet())
 
         // Health pillars
         val dpc = if (DeviceOwnerController.isDeviceOwner(this)) "Active (Anti-Uninstall)" else "Not Provisioned (run ADB script)"
@@ -371,6 +523,88 @@ class MainActivity : AppCompatActivity() {
             if (lines.isEmpty()) "No community lists subscribed." else lines.joinToString("\n")
         findViewById<Button>(R.id.btnApprovePending).visibility =
             if (pendingListId != null) View.VISIBLE else View.GONE
+    }
+
+    private fun renderSchedules(schedules: JSONArray?, activeNames: Set<String>) {
+        val fp = "${schedules?.toString().orEmpty()}|${activeNames.joinToString(",")}"
+        if (fp == lastSchedulesFingerprint) return
+        lastSchedulesFingerprint = fp
+
+        val container = findViewById<LinearLayout>(R.id.llSchedulesList)
+        container.removeAllViews()
+        if (schedules == null || schedules.length() == 0) {
+            val empty = TextView(this).apply {
+                text = "No schedules yet."
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.muted_text))
+                textSize = 12f
+            }
+            container.addView(empty)
+            return
+        }
+
+        for (i in 0 until schedules.length()) {
+            val s = schedules.getJSONObject(i)
+            val id = s.optString("id")
+            val name = s.optString("name", "Schedule")
+            val days = s.optInt("days", 0)
+            val wins = s.optJSONArray("windows")
+            val winText = if (s.optBoolean("all_day", false)) {
+                "All day"
+            } else if (wins != null && wins.length() > 0) {
+                val w = wins.getJSONObject(0)
+                "${formatMinute(w.optInt("start_minute"))} – ${formatMinute(w.optInt("end_minute"))}"
+            } else {
+                "24/7"
+            }
+            val appsC = s.optJSONArray("apps")?.length() ?: 0
+            val domC = s.optJSONArray("domains")?.length() ?: 0
+            val kwC = s.optJSONArray("keywords")?.length() ?: 0
+            val isActiveNow = activeNames.contains(name)
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.obsidian_bg))
+                setPadding(24, 18, 24, 18)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                lp.topMargin = 14
+                layoutParams = lp
+            }
+
+            val info = TextView(this).apply {
+                val badge = if (isActiveNow) " [ACTIVE NOW]" else " [SCHEDULED]"
+                text = "$name$badge\n${formatDaysMask(days)} • $winText\n$appsC apps, $domC sites, $kwC keywords"
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (isActiveNow) R.color.danger_red else R.color.alabaster_text,
+                    )
+                )
+                textSize = 12f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val delBtn = Button(this).apply {
+                text = "Delete"
+                isEnabled = !isActiveNow
+                setOnClickListener {
+                    val cmd = JSONObject()
+                        .put("cmd", "delete_schedule")
+                        .put("id", id)
+                        .toString()
+                    if (handleCmdResult(NativeEngine.applyCommand(this@MainActivity, cmd), "Deleted '$name'")) {
+                        lastSchedulesFingerprint = ""
+                        refreshUi()
+                    }
+                }
+            }
+
+            row.addView(info)
+            row.addView(delBtn)
+            container.addView(row)
+        }
     }
 
     private fun handleCmdResult(jsonStr: String, okMsg: String): Boolean {
