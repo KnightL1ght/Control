@@ -109,7 +109,11 @@ class ControlAccessibilityService : AccessibilityService() {
 
         // 1. Blocked foreground app check
         if (NativeEngine.checkPackage(this, pkg)) {
-            enforceAppBlock("App '$pkg' is blocked during active lockout.")
+            val appName = runCatching {
+                val ai = packageManager.getApplicationInfo(pkg, 0)
+                packageManager.getApplicationLabel(ai).toString().trim().ifBlank { pkg }
+            }.getOrDefault(pkg)
+            enforceAppBlock("$appName is blocked during active lockout.")
             return
         }
 

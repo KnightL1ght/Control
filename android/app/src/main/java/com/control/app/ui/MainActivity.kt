@@ -3,8 +3,9 @@ package com.control.app.ui
 import android.app.AlertDialog
 import android.app.TimePickerDialog
 import android.content.Intent
-import android.content.pm.ApplicationInfo
+import android.content.pm.ResolveInfo
 import android.content.res.ColorStateList
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
@@ -13,13 +14,16 @@ import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.ArrayAdapter
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,8 +42,16 @@ import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
 
+    private data class AppEntry(
+        val label: String,
+        val packageName: String,
+        val resolveInfo: ResolveInfo,
+    )
+
     private val selectedPackages = linkedSetOf<String>()
     private val selectedSchedulePackages = linkedSetOf<String>()
+    private val packageLabels = mutableMapOf<String, String>()
+    private val iconCache = mutableMapOf<String, Drawable>()
     private var selectedScheduleDays: Int = 0b0001_1111 // Mon-Fri default
     private var scheduleStartMinute: Int = 9 * 60 // 09:00
     private var scheduleEndMinute: Int = 17 * 60 // 17:00
@@ -366,41 +378,123 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun queryLaunchableApps(): List<AppEntry> {
+        val pm = packageManager
+        val excluded = setOf(
+            packageName,
+            "com.android.settings",
+            "com.android.dialer",
+            "com.google.android.dialer",
+            "com.samsung.android.dialer",
+            "com.android.phone",
+            "com.android.emergency",
+            "com.android.contacts",
+            "com.google.android.contacts",
+            "com.android.mms",
+            "com.google.android.apps.messaging",
+            "com.samsung.android.messaging",
+        )
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val byPkg = linkedMapOf<String, AppEntry>()
+        for (ri in pm.queryIntentActivities(mainIntent, 0)) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (pkg in excluded || byPkg.containsKey(pkg)) continue
+            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
+            packageLabels[pkg] = label
+            byPkg[pkg] = AppEntry(label = label, packageName = pkg, resolveInfo = ri)
+        }
+        return byPkg.values.sortedBy { it.label.lowercase() }
+    }
+
+    private fun friendlyAppName(pkg: String): String {
+        packageLabels[pkg]?.let { return it }
+        return runCatching {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            val lbl = packageManager.getApplicationLabel(ai).toString().trim()
+            if (lbl.isNotBlank()) {
+                packageLabels[pkg] = lbl
+                lbl
+            } else {
+                pkg
+            }
+        }.getOrDefault(pkg)
+    }
+
     private fun openSearchableAppPicker(
         targetSet: LinkedHashSet<String>,
         onUpdated: () -> Unit,
     ) {
         val pm = packageManager
-        val installed = pm.getInstalledApplications(0)
-            .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != packageName }
-            .map { "${pm.getApplicationLabel(it)} (${it.packageName})" to it.packageName }
-            .sortedBy { it.first.lowercase() }
+        val allApps = queryLaunchableApps()
+        val density = resources.displayMetrics.density
+        val iconPx = (38 * density).toInt()
+        val padH = (12 * density).toInt()
+        val padV = (10 * density).toInt()
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 24, 32, 12)
+            setPadding((16 * density).toInt(), (12 * density).toInt(), (16 * density).toInt(), (8 * density).toInt())
         }
-        val searchBox = EditText(this).apply { hint = "Search installed apps..." }
-        val listView = ListView(this).apply { choiceMode = ListView.CHOICE_MODE_MULTIPLE }
+        val searchBox = EditText(this).apply {
+            hint = "Search apps (e.g. YouTube, Instagram)..."
+            setSingleLine(true)
+        }
+        val listView = ListView(this).apply {
+            dividerHeight = 1
+        }
 
-        var filtered = installed.toMutableList()
-        val adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_list_item_multiple_choice,
-            filtered.map { it.first }.toMutableList(),
-        )
-        listView.adapter = adapter
+        val filtered = allApps.toMutableList()
+        val adapter = object : ArrayAdapter<AppEntry>(this, 0, filtered) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val entry = filtered[position]
+                val row = (convertView as? LinearLayout) ?: LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(padH, padV, padH, padV)
 
-        fun syncChecks() {
-            for (i in filtered.indices) {
-                listView.setItemChecked(i, targetSet.contains(filtered[i].second))
+                    val iv = ImageView(context).apply {
+                        id = android.R.id.icon
+                        layoutParams = LinearLayout.LayoutParams(iconPx, iconPx).apply {
+                            marginEnd = (12 * density).toInt()
+                        }
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    }
+                    val tv = TextView(context).apply {
+                        id = android.R.id.text1
+                        textSize = 15f
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    val cb = CheckBox(context).apply {
+                        id = android.R.id.checkbox
+                        isFocusable = false
+                        isClickable = false
+                    }
+                    addView(iv)
+                    addView(tv)
+                    addView(cb)
+                }
+
+                val iv = row.findViewById<ImageView>(android.R.id.icon)
+                val tv = row.findViewById<TextView>(android.R.id.text1)
+                val cb = row.findViewById<CheckBox>(android.R.id.checkbox)
+
+                val icon = iconCache.getOrPut(entry.packageName) {
+                    entry.resolveInfo.loadIcon(pm)
+                }
+                iv.setImageDrawable(icon)
+                tv.text = entry.label
+                cb.isChecked = targetSet.contains(entry.packageName)
+                return row
             }
         }
-        syncChecks()
+        listView.adapter = adapter
 
         listView.setOnItemClickListener { _, _, pos, _ ->
-            val pkg = filtered[pos].second
-            if (listView.isItemChecked(pos)) targetSet.add(pkg) else targetSet.remove(pkg)
+            val pkg = filtered[pos].packageName
+            if (targetSet.contains(pkg)) targetSet.remove(pkg) else targetSet.add(pkg)
+            adapter.notifyDataSetChanged()
             onUpdated()
         }
 
@@ -408,13 +502,11 @@ class MainActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 val q = s?.toString()?.trim()?.lowercase().orEmpty()
-                filtered = installed.filter {
-                    q.isEmpty() || it.first.lowercase().contains(q)
-                }.toMutableList()
-                adapter.clear()
-                adapter.addAll(filtered.map { it.first })
+                filtered.clear()
+                filtered.addAll(
+                    allApps.filter { q.isEmpty() || it.label.lowercase().contains(q) }
+                )
                 adapter.notifyDataSetChanged()
-                syncChecks()
             }
             override fun afterTextChanged(s: Editable?) {}
         })
@@ -434,7 +526,8 @@ class MainActivity : AppCompatActivity() {
         tv.text = if (selectedPackages.isEmpty()) {
             "No apps selected"
         } else {
-            "Selected (${selectedPackages.size}): ${selectedPackages.joinToString(", ")}"
+            val names = selectedPackages.map { friendlyAppName(it) }
+            "Selected (${names.size}): ${names.joinToString(", ")}"
         }
     }
 
@@ -443,7 +536,8 @@ class MainActivity : AppCompatActivity() {
         tv.text = if (selectedSchedulePackages.isEmpty()) {
             "No apps selected"
         } else {
-            "Selected (${selectedSchedulePackages.size}): ${selectedSchedulePackages.joinToString(", ")}"
+            val names = selectedSchedulePackages.map { friendlyAppName(it) }
+            "Selected (${names.size}): ${names.joinToString(", ")}"
         }
     }
 
