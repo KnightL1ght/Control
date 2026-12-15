@@ -1,16 +1,26 @@
 package com.control.app.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
+import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import com.control.app.NativeEngine
+import com.control.app.admin.DeviceOwnerController
 import com.control.app.ui.BlockedOverlayActivity
 
 /**
@@ -29,6 +39,20 @@ class ControlAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var closingTabInProgress: Boolean = false
+
+    @Volatile
+    private var forceStoppingPkg: String? = null
+
+    @Volatile
+    private var forceStoppingAppName: String = ""
+
+    @Volatile
+    private var forceStopButtonClicked: Boolean = false
+
+    @Volatile
+    private var forceStopDeadlineMs: Long = 0L
+
+    private var forceStopTimeoutRunnable: Runnable? = null
 
     companion object {
         private const val TAG = "ControlAcc"
@@ -107,13 +131,36 @@ class ControlAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString()?.trim()?.lowercase() ?: return
         if (pkg.isEmpty() || pkg == packageName) return
 
-        // 1. Blocked foreground app check
+        // 0. If we are mid-way through automated Force Stop on a blocked app, advance it cleanly
+        val activeForcePkg = forceStoppingPkg
+        if (activeForcePkg != null) {
+            if (System.currentTimeMillis() > forceStopDeadlineMs) {
+                finishForceStop("$forceStoppingAppName was stopped and blocked.")
+                return
+            }
+            if (pkg != activeForcePkg) {
+                val rootNow = rootInActiveWindow
+                if (rootNow != null) {
+                    val summary = collectSummaryText(rootNow, 30)
+                    // Still protect Control's own App Info even during a Force Stop flow
+                    if (NativeEngine.checkSettingsTamper(this, pkg, summary)) {
+                        forceStoppingPkg = null
+                        enforceAppBlock("Protected Control settings cannot be modified while locked.")
+                        return
+                    }
+                    tryAdvanceForceStop()
+                }
+            }
+            return
+        }
+
+        // 1. Blocked foreground app check -> truly KILL the app (audio + PiP + Force Stop)
         if (NativeEngine.checkPackage(this, pkg)) {
             val appName = runCatching {
                 val ai = packageManager.getApplicationInfo(pkg, 0)
                 packageManager.getApplicationLabel(ai).toString().trim().ifBlank { pkg }
             }.getOrDefault(pkg)
-            enforceAppBlock("$appName is blocked during active lockout.")
+            killAndBlockApp(pkg, appName)
             return
         }
 
@@ -418,15 +465,219 @@ class ControlAccessibilityService : AccessibilityService() {
         return sb.toString()
     }
 
-    private fun enforceAppBlock(reason: String) {
+    /**
+     * Immediately stops media playback (kills YouTube/Spotify audio & prevents PiP),
+     * kills background processes, and triggers automated App Info -> Force Stop when
+     * Device Owner is not active so blocked apps cannot keep running in the background.
+     */
+    private fun killAndBlockApp(pkg: String, appName: String) {
         val now = System.currentTimeMillis()
-        if (now - lastBlockTs < 650L) return
+        if (now - lastBlockTs < 1200L) return
         lastBlockTs = now
+
+        // Layer 1: Immediately cut audio/video playback so PiP & background audio stop in <50ms
+        stopMediaPlayback()
+        // Layer 2: Request background process kill
+        killBackgroundApp(pkg)
+
+        // Layer 3: If Device Owner is active, OS-level setPackagesSuspended already force-stops it
+        if (DeviceOwnerController.isDeviceOwner(this)) {
+            enforceAppBlock("$appName is blocked during active lockout.")
+            mainHandler.postDelayed({ killBackgroundApp(pkg) }, 350L)
+            return
+        }
+
+        // Layer 4: Automated App Info -> Force Stop (true kernel force-stop without root/DPC)
+        forceStoppingPkg = pkg
+        forceStoppingAppName = appName
+        forceStopButtonClicked = false
+        forceStopDeadlineMs = now + 2600L
+
+        forceStopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        val timeout = Runnable {
+            if (forceStoppingPkg != null) {
+                finishForceStop("$appName is blocked during active lockout.")
+            }
+        }
+        forceStopTimeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, 2600L)
+
+        val settingsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:$pkg")
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            )
+        }
+        val launched = runCatching { startActivity(settingsIntent) }.isSuccess
+        if (!launched) {
+            finishForceStop("$appName is blocked during active lockout.")
+            return
+        }
+        mainHandler.postDelayed({ pollForceStopStep(1) }, 220L)
+    }
+
+    private fun pollForceStopStep(attempt: Int) {
+        if (forceStoppingPkg == null) return
+        if (System.currentTimeMillis() > forceStopDeadlineMs || attempt > 10) {
+            finishForceStop("$forceStoppingAppName is blocked during active lockout.")
+            return
+        }
+        tryAdvanceForceStop()
+        if (forceStoppingPkg != null) {
+            mainHandler.postDelayed({ pollForceStopStep(attempt + 1) }, 180L)
+        }
+    }
+
+    private fun tryAdvanceForceStop() {
+        val targetPkg = forceStoppingPkg ?: return
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        // Prioritize topmost windows (dialogs/bottom sheets) first
+        for (w in windows.reversed()) {
+            w.root?.let { r -> if (!roots.contains(r)) roots.add(r) }
+        }
+        rootInActiveWindow?.let { r -> if (!roots.contains(r)) roots.add(r) }
+
+        if (!forceStopButtonClicked) {
+            for (r in roots) {
+                val btn = findForceStopActionNode(r, isConfirmStep = false) ?: continue
+                if (!btn.isEnabled) {
+                    // Already grayed out -> app is already dead!
+                    Log.i(TAG, "Force stop already disabled for $targetPkg (already stopped)")
+                    finishForceStop("$forceStoppingAppName was stopped and blocked.")
+                    return
+                }
+                if (btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    Log.i(TAG, "Clicked Force Stop button for $targetPkg")
+                    forceStopButtonClicked = true
+                    return
+                }
+            }
+        } else {
+            // Confirm dialog / OxygenOS bottom sheet: look for button1 or confirm "Force stop"/"OK"
+            for (r in roots) {
+                val confirm = findForceStopActionNode(r, isConfirmStep = true) ?: continue
+                if (confirm.isEnabled && confirm.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    Log.i(TAG, "Confirmed Force Stop for $targetPkg")
+                    val name = forceStoppingAppName
+                    forceStoppingPkg = null
+                    forceStopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                    mainHandler.postDelayed({
+                        killBackgroundApp(targetPkg)
+                        showBlockedOverlay("$name was stopped and blocked.")
+                    }, 150L)
+                    return
+                }
+            }
+        }
+    }
+
+    private fun findForceStopActionNode(
+        root: AccessibilityNodeInfo,
+        isConfirmStep: Boolean,
+    ): AccessibilityNodeInfo? {
+        if (isConfirmStep) {
+            val btn1 = root.findAccessibilityNodeInfosByViewId("android:id/button1")
+            if (!btn1.isNullOrEmpty() && btn1[0].isVisibleToUser && btn1[0].isClickable) {
+                return btn1[0]
+            }
+        }
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.addLast(root)
+        var visited = 0
+        val matches = mutableListOf<AccessibilityNodeInfo>()
+        while (queue.isNotEmpty() && visited < 120) {
+            val cur = queue.removeFirst()
+            visited++
+            val label = (cur.text?.toString() ?: cur.contentDescription?.toString() ?: "")
+                .trim()
+                .lowercase()
+            val isForceLabel = label == "force stop" ||
+                label == "forțare oprire" ||
+                label == "oprește forțat" ||
+                (isConfirmStep && (label == "ok" || label == "stop"))
+            if (isForceLabel && cur.isVisibleToUser) {
+                val clickable = when {
+                    cur.isClickable -> cur
+                    cur.parent?.isClickable == true -> cur.parent
+                    cur.parent?.parent?.isClickable == true -> cur.parent.parent
+                    else -> null
+                }
+                if (clickable != null) {
+                    matches.add(clickable)
+                }
+            }
+            for (i in 0 until cur.childCount) {
+                cur.getChild(i)?.let { queue.addLast(it) }
+            }
+        }
+        // On confirm step, if both background App Info and foreground dialog have "Force stop",
+        // prefer a Button class or the last match (dialog/sheet sits above the App Info bar).
+        return if (isConfirmStep) {
+            matches.lastOrNull { it.className?.toString()?.endsWith("Button") == true }
+                ?: matches.lastOrNull()
+        } else {
+            matches.firstOrNull()
+        }
+    }
+
+    private fun finishForceStop(reason: String) {
+        val targetPkg = forceStoppingPkg
+        forceStoppingPkg = null
+        forceStopButtonClicked = false
+        forceStopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (targetPkg != null) {
+            killBackgroundApp(targetPkg)
+            mainHandler.postDelayed({ killBackgroundApp(targetPkg) }, 400L)
+        }
+        showBlockedOverlay(reason)
+    }
+
+    private fun stopMediaPlayback() {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            val now = SystemClock.uptimeMillis()
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_STOP, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_STOP, 0))
+        }
+        runCatching {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener { }
+                .build()
+            am.requestAudioFocus(req)
+            mainHandler.postDelayed({ runCatching { am.abandonAudioFocusRequest(req) } }, 900L)
+        }
+    }
+
+    private fun killBackgroundApp(pkg: String) {
+        runCatching {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.killBackgroundProcesses(pkg)
+        }
+    }
+
+    private fun showBlockedOverlay(reason: String) {
         performGlobalAction(GLOBAL_ACTION_HOME)
         val intent = Intent(this, BlockedOverlayActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(BlockedOverlayActivity.EXTRA_REASON, reason)
         }
         runCatching { startActivity(intent) }
+    }
+
+    private fun enforceAppBlock(reason: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastBlockTs < 650L) return
+        lastBlockTs = now
+        showBlockedOverlay(reason)
     }
 }
