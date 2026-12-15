@@ -22,6 +22,8 @@ import android.widget.Toast
 import com.control.app.NativeEngine
 import com.control.app.admin.DeviceOwnerController
 import com.control.app.ui.BlockedOverlayActivity
+import com.control.app.ui.MainActivity
+import java.util.Collections
 
 /**
  * Watches foreground apps, browser tabs (address bar + WebView title), and Android Settings
@@ -52,6 +54,14 @@ class ControlAccessibilityService : AccessibilityService() {
     @Volatile
     private var forceStopDeadlineMs: Long = 0L
 
+    @Volatile
+    private var sweepModeActive: Boolean = false
+
+    @Volatile
+    private var sweepReturnToControl: Boolean = false
+
+    private val pendingForceStopQueue = ArrayDeque<Pair<String, String>>()
+    private val sweptFriendlyNames = mutableListOf<String>()
     private var forceStopTimeoutRunnable: Runnable? = null
 
     companion object {
@@ -60,6 +70,23 @@ class ControlAccessibilityService : AccessibilityService() {
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        @Volatile
+        private var instance: ControlAccessibilityService? = null
+
+        private val enforcedBlockedPackages: MutableSet<String> =
+            Collections.synchronizedSet(mutableSetOf<String>())
+
+        fun triggerBackgroundSweep(packages: List<String>, returnToControl: Boolean) {
+            val svc = instance ?: return
+            svc.mainHandler.post {
+                svc.enqueueSweep(packages, returnToControl)
+            }
+        }
+
+        fun resetEnforcedPackages() {
+            enforcedBlockedPackages.clear()
+        }
 
         private val BROWSER_PACKAGES = setOf(
             "com.android.chrome",
@@ -116,12 +143,14 @@ class ControlAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         isRunning = true
+        instance = this
         NativeEngine.ensureInitialized(this)
         Log.i(TAG, "ControlAccessibilityService connected")
     }
 
     override fun onDestroy() {
         isRunning = false
+        if (instance === this) instance = null
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -156,12 +185,17 @@ class ControlAccessibilityService : AccessibilityService() {
 
         // 1. Blocked foreground app check -> truly KILL the app (audio + PiP + Force Stop)
         if (NativeEngine.checkPackage(this, pkg)) {
-            val appName = runCatching {
-                val ai = packageManager.getApplicationInfo(pkg, 0)
-                packageManager.getApplicationLabel(ai).toString().trim().ifBlank { pkg }
-            }.getOrDefault(pkg)
-            killAndBlockApp(pkg, appName)
+            killAndBlockApp(pkg, resolveFriendlyName(pkg), isSweep = false)
             return
+        }
+
+        // 1b. Also check all active windows (catches YouTube PiP / split-screen floating windows!)
+        for (w in windows) {
+            val wPkg = w.root?.packageName?.toString()?.trim()?.lowercase() ?: continue
+            if (wPkg.isNotEmpty() && wPkg != packageName && NativeEngine.checkPackage(this, wPkg)) {
+                killAndBlockApp(wPkg, resolveFriendlyName(wPkg), isSweep = false)
+                return
+            }
         }
 
         val root = rootInActiveWindow ?: return
@@ -465,15 +499,88 @@ class ControlAccessibilityService : AccessibilityService() {
         return sb.toString()
     }
 
+    private fun resolveFriendlyName(pkg: String): String {
+        return runCatching {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(ai).toString().trim().ifBlank { pkg }
+        }.getOrDefault(pkg)
+    }
+
+    /**
+     * Sweeps newly blocked apps that may already be running in the background (e.g. YouTube
+     * playing audio/video when a lockout or Work Hours schedule starts).
+     */
+    private fun enqueueSweep(packages: List<String>, returnToControl: Boolean) {
+        val newlyBlocked = packages
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() && it != packageName && enforcedBlockedPackages.add(it) }
+        if (newlyBlocked.isEmpty()) return
+
+        Log.i(TAG, "Background sweep triggered for ${newlyBlocked.size} app(s): $newlyBlocked")
+        // Cut audio/video playback immediately (<50ms) & kill background processes
+        stopMediaPlayback()
+        for (p in newlyBlocked) {
+            killBackgroundApp(p)
+        }
+
+        // Device Owner already force-stops via OS-level setPackagesSuspended
+        if (DeviceOwnerController.isDeviceOwner(this)) return
+
+        for (p in newlyBlocked) {
+            val pair = p to resolveFriendlyName(p)
+            if (pendingForceStopQueue.none { it.first == p } && forceStoppingPkg != p) {
+                pendingForceStopQueue.addLast(pair)
+            }
+        }
+        if (forceStoppingPkg == null && pendingForceStopQueue.isNotEmpty()) {
+            sweepModeActive = true
+            sweepReturnToControl = returnToControl
+            sweptFriendlyNames.clear()
+            processNextForceStopInQueue()
+        }
+    }
+
+    private fun processNextForceStopInQueue() {
+        val next = pendingForceStopQueue.removeFirstOrNull()
+        if (next == null) {
+            val wasReturnToControl = sweepReturnToControl
+            val names = sweptFriendlyNames.distinct()
+            sweepModeActive = false
+            sweepReturnToControl = false
+            sweptFriendlyNames.clear()
+
+            if (wasReturnToControl) {
+                val intent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                }
+                runCatching { startActivity(intent) }
+            } else {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+            if (names.isNotEmpty()) {
+                Toast.makeText(this, "Control stopped: ${names.joinToString(", ")}", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val (pkg, appName) = next
+        sweptFriendlyNames.add(appName)
+        launchForceStopForPackage(pkg, appName)
+    }
+
     /**
      * Immediately stops media playback (kills YouTube/Spotify audio & prevents PiP),
      * kills background processes, and triggers automated App Info -> Force Stop when
      * Device Owner is not active so blocked apps cannot keep running in the background.
      */
-    private fun killAndBlockApp(pkg: String, appName: String) {
+    private fun killAndBlockApp(pkg: String, appName: String, isSweep: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (now - lastBlockTs < 1200L) return
+        if (!isSweep && now - lastBlockTs < 1200L) return
         lastBlockTs = now
+        enforcedBlockedPackages.add(pkg)
 
         // Layer 1: Immediately cut audio/video playback so PiP & background audio stop in <50ms
         stopMediaPlayback()
@@ -488,6 +595,13 @@ class ControlAccessibilityService : AccessibilityService() {
         }
 
         // Layer 4: Automated App Info -> Force Stop (true kernel force-stop without root/DPC)
+        sweepModeActive = false
+        sweepReturnToControl = false
+        launchForceStopForPackage(pkg, appName)
+    }
+
+    private fun launchForceStopForPackage(pkg: String, appName: String) {
+        val now = System.currentTimeMillis()
         forceStoppingPkg = pkg
         forceStoppingAppName = appName
         forceStopButtonClicked = false
@@ -562,10 +676,15 @@ class ControlAccessibilityService : AccessibilityService() {
                     Log.i(TAG, "Confirmed Force Stop for $targetPkg")
                     val name = forceStoppingAppName
                     forceStoppingPkg = null
+                    forceStopButtonClicked = false
                     forceStopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                     mainHandler.postDelayed({
                         killBackgroundApp(targetPkg)
-                        showBlockedOverlay("$name was stopped and blocked.")
+                        if (sweepModeActive) {
+                            processNextForceStopInQueue()
+                        } else {
+                            showBlockedOverlay("$name was stopped and blocked.")
+                        }
                     }, 150L)
                     return
                 }
@@ -631,7 +750,11 @@ class ControlAccessibilityService : AccessibilityService() {
             killBackgroundApp(targetPkg)
             mainHandler.postDelayed({ killBackgroundApp(targetPkg) }, 400L)
         }
-        showBlockedOverlay(reason)
+        if (sweepModeActive) {
+            processNextForceStopInQueue()
+        } else {
+            showBlockedOverlay(reason)
+        }
     }
 
     private fun stopMediaPlayback() {

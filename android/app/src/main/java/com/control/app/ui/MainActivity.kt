@@ -220,7 +220,13 @@ class MainActivity : AppCompatActivity() {
             .put("keywords", JSONArray())
             .put("hardcore", hardcore)
             .toString()
-        handleCmdResult(NativeEngine.applyCommand(this, cmd), "Lockout started for ${mins}m")
+        val res = NativeEngine.applyCommand(this, cmd)
+        if (handleCmdResult(res, "Lockout started for ${mins}m") && selectedPackages.isNotEmpty()) {
+            ControlAccessibilityService.triggerBackgroundSweep(
+                packages = selectedPackages.toList(),
+                returnToControl = true,
+            )
+        }
     }
 
     private fun subscribeAndFetchRemoteList() {
@@ -372,9 +378,17 @@ class MainActivity : AppCompatActivity() {
             .put("keywords", JSONArray())
             .put("hardcore", hardcore)
             .toString()
-        if (handleCmdResult(NativeEngine.applyCommand(this, cmd), "Saved schedule '$name'")) {
+        val res = NativeEngine.applyCommand(this, cmd)
+        if (handleCmdResult(res, "Saved schedule '$name'")) {
             lastSchedulesFingerprint = ""
             refreshUi()
+            val isLockedNow = runCatching { JSONObject(res).optBoolean("is_locked", false) }.getOrDefault(false)
+            if (isLockedNow && selectedSchedulePackages.isNotEmpty()) {
+                ControlAccessibilityService.triggerBackgroundSweep(
+                    packages = selectedSchedulePackages.toList(),
+                    returnToControl = true,
+                )
+            }
         }
     }
 

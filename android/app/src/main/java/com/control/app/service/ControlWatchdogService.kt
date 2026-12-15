@@ -1,5 +1,6 @@
 package com.control.app.service
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,6 +12,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import com.control.app.NativeEngine
+import com.control.app.accessibility.ControlAccessibilityService
 import com.control.app.admin.DeviceOwnerController
 import com.control.app.vpn.ControlVpnService
 import org.json.JSONObject
@@ -63,6 +65,7 @@ class ControlWatchdogService : Service() {
 
     private fun loop() {
         NativeEngine.ensureInitialized(this)
+        var tickCount = 0L
         while (running.get()) {
             try {
                 val tickStr = NativeEngine.tick(this)
@@ -86,6 +89,23 @@ class ControlWatchdogService : Service() {
                     enableAlwaysOnVpn = hasDomains,
                 )
 
+                if (locked && blockedPkgs.isNotEmpty()) {
+                    // Sweep any already-open / background-running blocked apps (e.g. YouTube)
+                    ControlAccessibilityService.triggerBackgroundSweep(
+                        packages = blockedPkgs,
+                        returnToControl = false,
+                    )
+                    // Periodically re-kill background processes every 5s so apps cannot respawn
+                    if (tickCount % 5L == 0L) {
+                        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                        for (pkg in blockedPkgs) {
+                            runCatching { am?.killBackgroundProcesses(pkg) }
+                        }
+                    }
+                } else if (!locked) {
+                    ControlAccessibilityService.resetEnforcedPackages()
+                }
+
                 if (locked && hasDomains && !ControlVpnService.isRunning) {
                     // Only auto-start VPN if permission was already granted or Device Owner is active
                     if (DeviceOwnerController.isDeviceOwner(this) || VpnService.prepare(this) == null) {
@@ -95,6 +115,7 @@ class ControlWatchdogService : Service() {
                         runCatching { startService(vpnIntent) }
                     }
                 }
+                tickCount++
             } catch (_: Exception) {
                 // Never crash watchdog loop
             }
