@@ -60,6 +60,7 @@ class MainActivity : AppCompatActivity() {
     private var scheduleStartMinute: Int = 9 * 60 // 09:00
     private var scheduleEndMinute: Int = 17 * 60 // 17:00
     private var activeLockId: String? = null
+    private var activeScheduleId: String? = null
     private var lastSchedulesFingerprint: String = ""
     private var lastRemoteListsFingerprint: String = ""
     private var cachedState: JSONObject? = null
@@ -141,6 +142,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
+        }
+        findViewById<Button>(R.id.btnAddLockedTargets).setOnClickListener {
+            addWordsOrLinksToActiveLock()
         }
         findViewById<Button>(R.id.btnAddException).setOnClickListener {
             val et = findViewById<EditText>(R.id.etExceptionWord)
@@ -242,6 +246,72 @@ class MainActivity : AppCompatActivity() {
             }
         }
         toast("Local DNS/SNI VPN Filter started")
+    }
+
+    private fun splitTargetEntries(raw: String): List<String> =
+        raw.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+    private fun addWordsOrLinksToActiveLock() {
+        val et = findViewById<EditText>(R.id.etAddLockedTargets)
+        val entries = splitTargetEntries(et.text.toString())
+        if (entries.isEmpty()) {
+            toast("Enter at least one word or link to block")
+            return
+        }
+        val lockId = activeLockId
+        val schedId = activeScheduleId
+        val cmd = when {
+            lockId != null -> JSONObject()
+                .put("cmd", "tighten_instant_lock")
+                .put("id", lockId)
+                .put("domains", JSONArray(entries))
+                .toString()
+            schedId != null -> JSONObject()
+                .put("cmd", "tighten_schedule")
+                .put("id", schedId)
+                .put("domains", JSONArray(entries))
+                .toString()
+            else -> {
+                toast("No active lockout to tighten")
+                return
+            }
+        }
+        if (handleCmdResult(NativeEngine.applyCommand(this, cmd), "Added to active lockout (cannot be deleted while locked)")) {
+            et.setText("")
+        }
+    }
+
+    private fun openAddToScheduleDialog(scheduleId: String, scheduleName: String) {
+        val density = resources.displayMetrics.density
+        val pad = (16 * density).toInt()
+        val input = EditText(this).apply {
+            hint = "Words or links (comma-separated, e.g. x.com, shorts)"
+            setSingleLine(false)
+        }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, pad / 2)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Add to '$scheduleName'")
+            .setMessage("New words and links take effect immediately and cannot be deleted while locked.")
+            .setView(wrap)
+            .setPositiveButton("Add") { _, _ ->
+                val entries = splitTargetEntries(input.text.toString())
+                if (entries.isEmpty()) {
+                    toast("Enter at least one word or link")
+                    return@setPositiveButton
+                }
+                val cmd = JSONObject()
+                    .put("cmd", "tighten_schedule")
+                    .put("id", scheduleId)
+                    .put("domains", JSONArray(entries))
+                    .toString()
+                handleCmdResult(NativeEngine.applyCommand(this, cmd), "Added to '$scheduleName'")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun startInstantLock() {
@@ -709,7 +779,15 @@ class MainActivity : AppCompatActivity() {
         } else {
             null
         }
+        val activeScheds = status.optJSONArray("active_schedule_ids")
+        activeScheduleId = if (activeScheds != null && activeScheds.length() > 0) {
+            activeScheds.optString(0).ifBlank { null }
+        } else {
+            null
+        }
         llActions.visibility = if (locked && activeLockId != null) View.VISIBLE else View.GONE
+        findViewById<LinearLayout>(R.id.llAddLockedTargets).visibility =
+            if (locked && (activeLockId != null || activeScheduleId != null)) View.VISIBLE else View.GONE
 
         val domCount = status.optInt("blocked_domains_count", 0)
         val kwCount = status.optInt("blocked_keywords_count", 0)
@@ -719,14 +797,27 @@ class MainActivity : AppCompatActivity() {
         if (activeNamesArr != null) {
             for (i in 0 until activeNamesArr.length()) activeNames.add(activeNamesArr.getString(i))
         }
+        val previewItems = mutableListOf<String>()
+        status.optJSONArray("blocked_domains_preview")?.let { arr ->
+            for (i in 0 until minOf(arr.length(), 6)) previewItems.add(arr.getString(i))
+        }
+        status.optJSONArray("blocked_keywords_preview")?.let { arr ->
+            for (i in 0 until minOf(arr.length(), 6)) previewItems.add("kw:${arr.getString(i)}")
+        }
         tvDetails.text = if (locked) {
             val prefix = if (activeNames.isNotEmpty()) "Active: ${activeNames.joinToString(", ")}\n" else ""
-            "${prefix}Blocking $appCount apps, $domCount domains, $kwCount keywords."
+            val previewLine = if (previewItems.isNotEmpty()) {
+                val suffix = if (domCount + kwCount > previewItems.size) " …" else ""
+                "\nRules: ${previewItems.joinToString(", ")}$suffix"
+            } else {
+                ""
+            }
+            "${prefix}Blocking $appCount apps, $domCount domains, $kwCount keywords.$previewLine"
         } else {
             "No active lockout. Rules and schedules can be configured."
         }
 
-        renderSchedules(state?.optJSONArray("schedules"), activeNames.toSet())
+        renderSchedules(state?.optJSONArray("schedules"), activeNames.toSet(), locked)
 
         // Health pillars & Device Owner relinquish button
         val isDpc = DeviceOwnerController.isDeviceOwner(this)
@@ -852,8 +943,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderSchedules(schedules: JSONArray?, activeNames: Set<String>) {
-        val fp = "${schedules?.toString().orEmpty()}|${activeNames.joinToString(",")}"
+    private fun renderSchedules(schedules: JSONArray?, activeNames: Set<String>, locked: Boolean) {
+        val fp = "${schedules?.toString().orEmpty()}|${activeNames.joinToString(",")}|$locked"
         if (fp == lastSchedulesFingerprint) return
         lastSchedulesFingerprint = fp
 
@@ -887,12 +978,31 @@ class MainActivity : AppCompatActivity() {
                 "24/7"
             }
             val appsC = s.optJSONArray("apps")?.length() ?: 0
-            val domC = s.optJSONArray("domains")?.length() ?: 0
-            val kwC = s.optJSONArray("keywords")?.length() ?: 0
+            val domArr = s.optJSONArray("domains")
+            val kwArr = s.optJSONArray("keywords")
+            val domC = domArr?.length() ?: 0
+            val kwC = kwArr?.length() ?: 0
+            val ruleSamples = mutableListOf<String>()
+            if (domArr != null) {
+                for (j in 0 until minOf(domArr.length(), 4)) {
+                    domArr.optJSONObject(j)?.optString("domain")?.takeIf { it.isNotBlank() }?.let { ruleSamples.add(it) }
+                }
+            }
+            if (kwArr != null) {
+                for (j in 0 until minOf(kwArr.length(), 4)) {
+                    kwArr.optJSONObject(j)?.optString("keyword")?.takeIf { it.isNotBlank() }?.let { ruleSamples.add("kw:$it") }
+                }
+            }
+            val sampleLine = if (ruleSamples.isNotEmpty()) {
+                val more = if (domC + kwC > ruleSamples.size) " …" else ""
+                "\n${ruleSamples.joinToString(", ")}$more"
+            } else {
+                ""
+            }
             val isActiveNow = activeNames.contains(name)
 
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
                 setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.obsidian_bg))
                 setPadding(24, 18, 24, 18)
                 val lp = LinearLayout.LayoutParams(
@@ -905,7 +1015,7 @@ class MainActivity : AppCompatActivity() {
 
             val info = TextView(this).apply {
                 val badge = if (isActiveNow) " [ACTIVE NOW]" else " [SCHEDULED]"
-                text = "$name$badge\n${formatDaysMask(days)} • $winText\n$appsC apps, $domC sites, $kwC keywords"
+                text = "$name$badge\n${formatDaysMask(days)} • $winText\n$appsC apps, $domC sites, $kwC keywords$sampleLine"
                 setTextColor(
                     ContextCompat.getColor(
                         this@MainActivity,
@@ -913,12 +1023,31 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
                 textSize = 12f
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            card.addView(info)
+
+            val actionsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                lp.topMargin = 8
+                layoutParams = lp
             }
 
+            val addBtn = Button(this).apply {
+                text = "+ Add"
+                isEnabled = true
+                setOnClickListener {
+                    openAddToScheduleDialog(id, name)
+                }
+            }
+            actionsRow.addView(addBtn)
+
             val delBtn = Button(this).apply {
-                text = "Delete"
-                isEnabled = !isActiveNow
+                text = if (locked || isActiveNow) "Locked" else "Delete"
+                isEnabled = !locked && !isActiveNow
                 setOnClickListener {
                     val cmd = JSONObject()
                         .put("cmd", "delete_schedule")
@@ -930,10 +1059,10 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+            actionsRow.addView(delBtn)
 
-            row.addView(info)
-            row.addView(delBtn)
-            container.addView(row)
+            card.addView(actionsRow)
+            container.addView(card)
         }
     }
 

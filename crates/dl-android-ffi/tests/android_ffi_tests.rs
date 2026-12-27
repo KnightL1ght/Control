@@ -407,3 +407,69 @@ fn audit_cesu8_emoji_doh_bootstrap_tz_lock_and_proxy_urls() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn tighten_words_and_links_during_lockout_without_deleting() {
+    let dir = std::env::temp_dir().join(format!("control_android_tighten_{}", Uuid::new_v4()));
+    let mut eng = AndroidEngine::new(&dir, "tighten-salt", 5_000, 1).expect("init");
+    eng.set_tz_offset_secs(7200);
+
+    // 1. Start an instant lock with one domain
+    let start_cmd = serde_json::json!({
+        "cmd": "start_instant_lock",
+        "name": "Focus",
+        "duration_minutes": 15,
+        "domains": ["tiktok.com"]
+    })
+    .to_string();
+    eng.apply_command_json(&start_cmd).expect("start lock");
+    let lock_id = eng.state.instant_locks[0].id;
+    assert!(eng.check_domain("tiktok.com"));
+    assert!(!eng.check_domain("x.com"));
+    assert!(eng.check_url("https://google.com/search?q=gambling").is_none());
+
+    // 2. Add new link + keyword during active lockout -> immediately enforced
+    let tighten_cmd = serde_json::json!({
+        "cmd": "tighten_instant_lock",
+        "id": lock_id,
+        "domains": ["https://x.com/home?tab=for_you", "gambling"]
+    })
+    .to_string();
+    eng.apply_command_json(&tighten_cmd)
+        .expect("tighten_instant_lock must succeed while locked");
+    assert!(eng.check_domain("x.com"));
+    assert!(eng.check_url("https://google.com/search?q=gambling").is_some());
+    // Original domain is still preserved
+    assert!(eng.check_domain("tiktok.com"));
+
+    // 3. Create an active schedule and tighten it with new links/words while locked
+    let sched_cmd = serde_json::json!({
+        "cmd": "save_schedule",
+        "name": "Work Hours",
+        "days_mask": 127,
+        "start_minute": 0,
+        "end_minute": 1439,
+        "domains": ["instagram.com"]
+    })
+    .to_string();
+    eng.apply_command_json(&sched_cmd).expect("save_schedule");
+    let sched_id = eng.state.schedules[0].id;
+
+    let tighten_sched = serde_json::json!({
+        "cmd": "tighten_schedule",
+        "id": sched_id,
+        "domains": ["https://reddit.com?sort=hot", "reels"]
+    })
+    .to_string();
+    eng.apply_command_json(&tighten_sched)
+        .expect("tighten_schedule must succeed while locked");
+    assert!(eng.check_domain("reddit.com"));
+    assert!(eng.check_url("https://youtube.com/reels").is_some());
+    assert!(eng.check_domain("instagram.com"));
+
+    // 4. Deleting the schedule while locked must still be strictly denied
+    let del_cmd = serde_json::json!({ "cmd": "delete_schedule", "id": sched_id }).to_string();
+    assert!(eng.apply_command_json(&del_cmd).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

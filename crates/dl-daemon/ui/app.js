@@ -173,6 +173,7 @@ function structuralStateHash(st) {
   // Exclude volatile per-second fields (remaining_secs, audit_log, usage counters) so
   // live 1s countdown updates NEVER wipe & rebuild Active Locks buttons mid-click.
   return JSON.stringify({
+    is_locked: !!(lastStatus && lastStatus.snapshot && lastStatus.snapshot.is_locked),
     schedules: st.schedules,
     usage_limits: st.usage_limits,
     remote_lists: st.remote_lists,
@@ -306,6 +307,8 @@ function renderStatus(st) {
 }
 
 function renderState(st) {
+  const isLockedNow = !!(lastStatus && lastStatus.snapshot && lastStatus.snapshot.is_locked);
+  const delDisabledAttr = isLockedNow ? ' disabled title="Cannot delete while a lockout is active"' : "";
   // Active instant locks
   const ilWrap = document.getElementById("activeLocksList");
   document.getElementById("activeLocksCount").textContent = `${st.instant_locks.length} active`;
@@ -359,7 +362,7 @@ function renderState(st) {
       div.innerHTML = `
         <div class="rule-top">
           <div class="rule-title">${escapeHtml(s.name)} ${formatRepeatBadge(s)}</div>
-          <button class="btn btn-ghost btn-sm" data-del-sched="${s.id}">Delete</button>
+          <button class="btn btn-ghost btn-sm" data-del-sched="${s.id}"${delDisabledAttr}>Delete</button>
         </div>
         <div class="rule-sub">${timeStr}${s.hardcore ? " · Hardcore" : ""}</div>
         ${renderTargetPills(s.apps, s.domains, s.keywords)}
@@ -420,7 +423,7 @@ function renderState(st) {
       div.innerHTML = `
         <div class="rule-top">
           <div class="rule-title">${escapeHtml(u.name)}</div>
-          <button class="btn btn-ghost btn-sm" data-del-limit="${u.id}">Delete</button>
+          <button class="btn btn-ghost btn-sm" data-del-limit="${u.id}"${delDisabledAttr}>Delete</button>
         </div>
         <div class="rule-sub">${Math.floor(used / 60)}m / ${Math.floor(u.daily_limit_secs / 60)}m used today (${pct}%)</div>
         <div class="progress-track"><div class="progress-fill ${pct >= 100 ? "exhausted" : ""}" style="width:${pct}%"></div></div>
@@ -494,7 +497,7 @@ function renderState(st) {
           </div>
           <div style="display:flex;gap:6px">
             <button class="btn btn-ghost btn-sm" data-sync-list="${r.id}">Check Updates</button>
-            <button class="btn btn-ghost btn-sm" data-del-list="${r.id}">Delete</button>
+            <button class="btn btn-ghost btn-sm" data-del-list="${r.id}"${delDisabledAttr}>Delete</button>
           </div>
         </div>
         <div class="rule-sub">${escapeHtml(r.url)}</div>

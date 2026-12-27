@@ -72,6 +72,17 @@ enum AndroidCommand {
         #[serde(default)]
         enable_hardcore: bool,
     },
+    TightenSchedule {
+        id: Uuid,
+        #[serde(default)]
+        apps: Vec<String>,
+        #[serde(default)]
+        domains: Vec<String>,
+        #[serde(default)]
+        keywords: Vec<String>,
+        #[serde(default)]
+        enable_hardcore: bool,
+    },
     AddKeywordException {
         word: String,
     },
@@ -378,6 +389,10 @@ impl AndroidEngine {
             .map(|l| l.remaining_secs)
             .max()
             .unwrap_or(0);
+        let blocked_domains_preview: Vec<&String> =
+            self.snapshot.blocked_domains.iter().take(12).collect();
+        let blocked_keywords_preview: Vec<&String> =
+            self.snapshot.blocked_keywords.iter().take(12).collect();
         serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
             "platform": "android",
@@ -389,9 +404,12 @@ impl AndroidEngine {
             "clock_tampered": self.state.clock_state.tamper_detected,
             "hardcore_active": self.snapshot.hardcore_active,
             "active_lock_names": self.snapshot.active_lock_names,
+            "active_schedule_ids": self.snapshot.active_schedule_ids,
             "blocked_apps": self.snapshot.blocked_apps,
             "blocked_domains_count": self.snapshot.blocked_domains.len(),
             "blocked_keywords_count": self.snapshot.blocked_keywords.len(),
+            "blocked_domains_preview": blocked_domains_preview,
+            "blocked_keywords_preview": blocked_keywords_preview,
             "keyword_exceptions": self.snapshot.keyword_exceptions,
             "instant_locks": self.state.instant_locks,
             "pending_updates_count": pending_updates_count,
@@ -484,6 +502,47 @@ impl AndroidEngine {
                     add_keywords: kws,
                     enable_hardcore,
                 }
+            }
+            AndroidCommand::TightenSchedule {
+                id,
+                apps,
+                domains,
+                keywords,
+                enable_hardcore,
+            } => {
+                let existing = self
+                    .state
+                    .schedules
+                    .iter()
+                    .find(|s| s.id == id)
+                    .ok_or_else(|| "Schedule not found".to_string())?;
+                let (doms, kws) = parse_domains_and_keywords(&domains, &keywords);
+                let new_apps: Vec<AppTarget> = apps.iter().filter_map(AppTarget::new).collect();
+                if new_apps.is_empty() && doms.is_empty() && kws.is_empty() && !enable_hardcore {
+                    return Err(
+                        "Provide at least one valid app, website/link, or keyword to add".into(),
+                    );
+                }
+                let mut updated = existing.clone();
+                for a in new_apps {
+                    if !updated.apps.iter().any(|x| x.exe_name == a.exe_name) {
+                        updated.apps.push(a);
+                    }
+                }
+                for d in doms {
+                    if !updated.domains.iter().any(|x| x.domain == d.domain) {
+                        updated.domains.push(d);
+                    }
+                }
+                for k in kws {
+                    if !updated.keywords.iter().any(|x| x.keyword == k.keyword) {
+                        updated.keywords.push(k);
+                    }
+                }
+                if enable_hardcore {
+                    updated.hardcore = true;
+                }
+                StateCommand::UpdateSchedule(updated)
             }
             AndroidCommand::AddKeywordException { word } => {
                 StateCommand::AddKeywordExceptions(vec![word])

@@ -314,6 +314,15 @@ pub fn apply_mutation(
             add_keywords,
             enable_hardcore,
         } => {
+            if add_apps.is_empty()
+                && add_domains.is_empty()
+                && add_keywords.is_empty()
+                && !enable_hardcore
+            {
+                return Err(MutationError::ValidationError(
+                    "Provide at least one valid app, website/link, or keyword to add".into(),
+                ));
+            }
             let lock = state
                 .instant_locks
                 .iter_mut()

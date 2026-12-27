@@ -944,3 +944,115 @@ fn audit_p0_immutability_unapproved_list_and_reboot_clock_guards() {
     let small_reboot = ClockGuard::evaluate(&mut clk2, t0 + 1000, 1_000, 2, None);
     assert_eq!(small_reboot.verified_elapsed_secs, 300);
 }
+
+#[test]
+fn add_words_and_links_during_lockout_without_deleting() {
+    use dl_core::{normalize_domain, parse_website_entry, WebsiteEntry};
+
+    // 1. normalize_domain strips ?query and #fragment URLs cleanly
+    assert_eq!(normalize_domain("https://example.com?foo=bar"), Some("example.com".into()));
+    assert_eq!(normalize_domain("https://www.reddit.com#top"), Some("reddit.com".into()));
+    assert!(matches!(
+        parse_website_entry("https://x.com/home?tab=1"),
+        Some(WebsiteEntry::Domain(d)) if d.domain == "x.com"
+    ));
+
+    let ctx = ctx_on(2026, 12, 9, 600);
+    let t0 = 1_700_000_000i64;
+    let mut state = AppState::default();
+    let snap0 = evaluate(&state, t0, &ctx);
+
+    // 2. Start instant lock & schedule
+    apply_mutation(
+        &mut state,
+        &snap0,
+        t0,
+        StateCommand::StartInstantLock {
+            name: "Focus".into(),
+            duration_secs: 600,
+            indefinite: false,
+            apps: vec![],
+            app_mode: BlockMode::Blocklist,
+            domains: vec![DomainTarget::new("tiktok.com").unwrap()],
+            keywords: vec![],
+            hardcore: false,
+            lock_config: true,
+        },
+    )
+    .unwrap();
+    let lock_id = state.instant_locks[0].id;
+    let sched_id = Uuid::new_v4();
+    let sched = ScheduleRule {
+        id: sched_id,
+        name: "Work".into(),
+        enabled: true,
+        repeat: RepeatPattern::Weekly,
+        all_day: false,
+        days: WeekdayMask::all(),
+        windows: vec![TimeWindow::new(0, 1439).unwrap()],
+        apps: vec![],
+        app_mode: BlockMode::Blocklist,
+        domains: vec![DomainTarget::new("instagram.com").unwrap()],
+        keywords: vec![],
+        hardcore: false,
+    };
+    apply_mutation(&mut state, &snap0, t0, StateCommand::CreateSchedule(sched.clone())).unwrap();
+
+    let snap_locked = evaluate(&state, t0 + 1, &ctx);
+    assert!(snap_locked.is_locked);
+
+    // 3. Empty tighten is rejected with ValidationError
+    assert!(matches!(
+        apply_mutation(
+            &mut state,
+            &snap_locked,
+            t0 + 1,
+            StateCommand::TightenInstantLock {
+                id: lock_id,
+                add_apps: vec![],
+                add_domains: vec![],
+                add_keywords: vec![],
+                enable_hardcore: false,
+            },
+        ),
+        Err(MutationError::ValidationError(_))
+    ));
+
+    // 4. Adding new link & keyword during lockout succeeds
+    apply_mutation(
+        &mut state,
+        &snap_locked,
+        t0 + 1,
+        StateCommand::TightenInstantLock {
+            id: lock_id,
+            add_apps: vec![],
+            add_domains: vec![DomainTarget::new("https://x.com?s=20").unwrap()],
+            add_keywords: vec![KeywordTarget::new("shorts").unwrap()],
+            enable_hardcore: false,
+        },
+    )
+    .unwrap();
+    let mut tightened_sched = sched.clone();
+    tightened_sched.domains.push(DomainTarget::new("reddit.com").unwrap());
+    tightened_sched.keywords.push(KeywordTarget::new("reels").unwrap());
+    apply_mutation(&mut state, &snap_locked, t0 + 1, StateCommand::UpdateSchedule(tightened_sched)).unwrap();
+
+    let snap_after = evaluate(&state, t0 + 2, &ctx);
+    assert!(snap_after.blocked_domains.contains("x.com"));
+    assert!(snap_after.blocked_domains.contains("reddit.com"));
+    assert!(snap_after.blocked_keywords.contains("shorts"));
+    assert!(snap_after.blocked_keywords.contains("reels"));
+
+    // 5. Removing any existing domain/keyword or deleting schedule while locked is DENIED
+    let mut weakened = sched;
+    weakened.domains.clear();
+    weakened.keywords.push(KeywordTarget::new("reels").unwrap());
+    assert!(matches!(
+        apply_mutation(&mut state, &snap_after, t0 + 2, StateCommand::UpdateSchedule(weakened)),
+        Err(MutationError::LockedImmutable(_))
+    ));
+    assert!(matches!(
+        apply_mutation(&mut state, &snap_after, t0 + 2, StateCommand::DeleteSchedule(sched_id)),
+        Err(MutationError::LockedImmutable(_))
+    ));
+}

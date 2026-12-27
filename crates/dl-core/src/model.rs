@@ -49,7 +49,7 @@ pub fn normalize_domain(raw: &str) -> Option<String> {
     } else if let Some(rest) = s.strip_prefix("http://") {
         s = rest.to_string();
     }
-    if let Some(idx) = s.find('/') {
+    if let Some(idx) = s.find(['/', '?', '#']) {
         s.truncate(idx);
     }
     if let Some(idx) = s.find(':') {

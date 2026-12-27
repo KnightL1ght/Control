@@ -92,6 +92,38 @@
                     android:layout_weight="1"
                     android:text="∞ Indefinite" />
             </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/llAddLockedTargets"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <EditText
+                    android:id="@+id/etAddLockedTargets"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:hint="Add words or links (e.g. reddit.com, shorts)"
+                    android:inputType="textUri"
+                    android:textColor="@color/alabaster_text"
+                    android:textColorHint="@color/muted_text"
+                    android:textSize="13sp" />
+
+                <Space
+                    android:layout_width="8dp"
+                    android:layout_height="1dp" />
+
+                <Button
+                    android:id="@+id/btnAddLockedTargets"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:backgroundTint="@color/accent_amber"
+                    android:text="+ Add"
+                    android:textColor="@color/obsidian_bg" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Setup Health Card -->
