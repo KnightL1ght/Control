@@ -111,6 +111,16 @@ impl ClockGuard {
                     state.high_water_utc - effective_utc
                 ));
                 effective_utc = state.high_water_utc;
+            } else if ntp_utc.is_none()
+                && effective_utc > state.high_water_utc.saturating_add(86_400)
+            {
+                // Refuse huge unverified offline forward jump (>24h) from poisoning high_water_utc
+                state.tamper_detected = true;
+                tamper_event = Some(format!(
+                    "Unverified forward clock jump across reboot (+{}s); holding until NTP confirms",
+                    effective_utc - state.high_water_utc
+                ));
+                effective_utc = state.high_water_utc;
             }
         }
 
@@ -123,7 +133,7 @@ impl ClockGuard {
 
         // Compute verified elapsed seconds for instant-lock countdowns:
         // Within same boot: strictly monotonic_delta_secs (immune to wall-clock jumps!).
-        // Across reboot: bounded positive wall delta ONLY if NTP verified or not tampered.
+        // Across reboot: bounded positive wall delta ONLY if NTP verified or capped to 300s offline.
         let verified_elapsed_secs = if same_boot {
             monotonic_delta_secs
         } else if let Some(ntp) = ntp_utc {
@@ -131,8 +141,7 @@ impl ClockGuard {
         } else if tamper_event.is_some() {
             0
         } else {
-            // Across reboot without NTP: cap single offline reboot jump to sane bound or accept positive non-tampered delta
-            effective_utc.saturating_sub(state.last_wall_utc).max(0) as u64
+            (effective_utc.saturating_sub(state.last_wall_utc).max(0) as u64).min(300)
         };
 
         if same_boot {

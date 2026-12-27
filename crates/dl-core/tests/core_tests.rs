@@ -854,3 +854,93 @@ fn remote_list_anti_brick_filter_and_staged_diff_work() {
     assert_eq!(cache.load(id, Some(&active_sha)).unwrap(), active);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn audit_p0_immutability_unapproved_list_and_reboot_clock_guards() {
+    let ctx = ctx_on(2026, 12, 9, 600);
+    let t0 = 1_700_000_000i64;
+
+    // 1. UpdateUsageLimit denies disabling lock_remainder_of_day while locked
+    let mut state = AppState::default();
+    let rule_id = Uuid::new_v4();
+    let rule = UsageLimitRule {
+        id: rule_id,
+        name: "YouTube 10m".into(),
+        enabled: true,
+        apps: vec![AppTarget::new("youtube.exe").unwrap()],
+        domains: vec![],
+        keywords: vec![],
+        daily_limit_secs: 600,
+        lock_remainder_of_day: true,
+        hardcore: false,
+    };
+    let snap0 = evaluate(&state, t0, &ctx);
+    apply_mutation(&mut state, &snap0, t0, StateCommand::CreateUsageLimit(rule.clone())).unwrap();
+    UsageTracker::tick(&mut state, "2026-12-09", &["youtube.exe".into()], 600, false, t0 + 600);
+    let snap_locked = evaluate(&state, t0 + 600, &ctx);
+    assert!(snap_locked.is_locked);
+
+    let mut bypassed = rule.clone();
+    bypassed.lock_remainder_of_day = false;
+    assert!(matches!(
+        apply_mutation(&mut state, &snap_locked, t0 + 600, StateCommand::UpdateUsageLimit(bypassed)),
+        Err(MutationError::LockedImmutable(_))
+    ));
+
+    // 2. Unapproved empty always_on remote list does NOT brick/lock the device
+    let mut state2 = AppState::default();
+    let list_id = Uuid::new_v4();
+    let unapproved_sub = RemoteListSubscription {
+        id: list_id,
+        name: "Typo 404 List".into(),
+        url: "https://raw.githubusercontent.com/org/repo/main/404.txt".into(),
+        enabled: true,
+        always_on: true,
+        hardcore: false,
+        sync_interval_hours: 12,
+        last_sync_utc: None,
+        last_error: None,
+        etag: None,
+        domain_count: 0,
+        keyword_count: 0,
+        content_sha256: None,
+        pending_update: None,
+    };
+    let snap_empty = evaluate(&state2, t0, &ctx);
+    apply_mutation(&mut state2, &snap_empty, t0, StateCommand::AddRemoteList(unapproved_sub.clone())).unwrap();
+    let snap_after = evaluate_with_remote(&state2, t0, &ctx, &BTreeMap::new());
+    assert!(!snap_after.is_locked, "Unapproved empty always_on list must not lock device");
+
+    // 3. UpdateRemoteList preserves internal content_sha256 & counts against caller overwrite
+    state2.remote_lists[0].content_sha256 = Some("real_sha256_hash".into());
+    state2.remote_lists[0].domain_count = 42;
+    let mut cache_map = BTreeMap::new();
+    cache_map.insert(
+        list_id,
+        CachedRemoteList {
+            domains: vec!["bad.example".into()],
+            keywords: vec![],
+        },
+    );
+    let snap_active = evaluate_with_remote(&state2, t0, &ctx, &cache_map);
+    assert!(snap_active.is_locked);
+    let mut overwrite_attempt = unapproved_sub;
+    overwrite_attempt.content_sha256 = Some("00_bogus".into());
+    overwrite_attempt.domain_count = 0;
+    apply_mutation(&mut state2, &snap_active, t0, StateCommand::UpdateRemoteList(overwrite_attempt)).unwrap();
+    assert_eq!(state2.remote_lists[0].content_sha256.as_deref(), Some("real_sha256_hash"));
+    assert_eq!(state2.remote_lists[0].domain_count, 42);
+
+    // 4. Offline reboot forward-clock jump (+5 years) is rejected & does not poison high_water_utc
+    let mut clk = ClockState::default();
+    ClockGuard::evaluate(&mut clk, t0, 10_000, 1, None);
+    let jump_reading = ClockGuard::evaluate(&mut clk, t0 + 5 * 365 * 86_400, 1_000, 2, None);
+    assert!(jump_reading.is_tampered);
+    assert_eq!(jump_reading.verified_elapsed_secs, 0);
+    assert_eq!(clk.high_water_utc, t0);
+    // Normal offline reboot (+1000s, <24h) caps unverified elapsed to 300s
+    let mut clk2 = ClockState::default();
+    ClockGuard::evaluate(&mut clk2, t0, 10_000, 1, None);
+    let small_reboot = ClockGuard::evaluate(&mut clk2, t0 + 1000, 1_000, 2, None);
+    assert_eq!(small_reboot.verified_elapsed_secs, 300);
+}

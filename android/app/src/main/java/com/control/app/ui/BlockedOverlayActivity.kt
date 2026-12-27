@@ -15,10 +15,7 @@ class BlockedOverlayActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_blocked)
-
-        val reason = intent.getStringExtra(EXTRA_REASON)
-            ?: "This app or page is blocked during an active Control lockout."
-        findViewById<TextView>(R.id.tvBlockedReason).text = reason
+        updateReason(intent)
 
         findViewById<Button>(R.id.btnBackHome).setOnClickListener {
             val home = Intent(Intent.ACTION_MAIN).apply {
@@ -28,5 +25,17 @@ class BlockedOverlayActivity : AppCompatActivity() {
             startActivity(home)
             finish()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        updateReason(intent)
+    }
+
+    private fun updateReason(intent: Intent?) {
+        val reason = intent?.getStringExtra(EXTRA_REASON)
+            ?: "This app or page is blocked during an active Control lockout."
+        findViewById<TextView>(R.id.tvBlockedReason).text = reason
     }
 }

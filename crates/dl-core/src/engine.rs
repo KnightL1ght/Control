@@ -189,12 +189,17 @@ pub fn evaluate_with_remote(
         if !sub.enabled {
             continue;
         }
-        let active = sub.always_on || snap.is_locked;
+        let cached_opt = remote_entries.get(&sub.id);
+        let has_approved_entries = sub.content_sha256.is_some()
+            || cached_opt.is_some_and(|c| !c.domains.is_empty() || !c.keywords.is_empty());
+        // Never let an unapproved/empty always-on remote list brick the device before manual approval
+        let always_on_active = sub.always_on && has_approved_entries;
+        let active = always_on_active || snap.is_locked;
         if !active {
             continue;
         }
         snap.is_locked = true;
-        if sub.always_on {
+        if always_on_active {
             snap.has_indefinite_lock = true;
         }
         snap.active_remote_list_ids.insert(sub.id);
@@ -202,7 +207,7 @@ pub fn evaluate_with_remote(
         if sub.hardcore {
             snap.hardcore_active = true;
         }
-        if let Some(cached) = remote_entries.get(&sub.id) {
+        if let Some(cached) = cached_opt {
             for d in &cached.domains {
                 snap.blocked_domains.insert(d.clone());
             }

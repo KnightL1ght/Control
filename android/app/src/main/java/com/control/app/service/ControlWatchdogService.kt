@@ -14,14 +14,19 @@ import android.os.IBinder
 import com.control.app.NativeEngine
 import com.control.app.accessibility.ControlAccessibilityService
 import com.control.app.admin.DeviceOwnerController
+import com.control.app.net.RemoteListFetcher
 import com.control.app.vpn.ControlVpnService
 import org.json.JSONObject
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class ControlWatchdogService : Service() {
 
     private val running = AtomicBoolean(false)
     private var worker: Thread? = null
+    private val bgPool = Executors.newSingleThreadExecutor()
+    private val latestNtpUtc = AtomicLong(0L)
 
     companion object {
         private const val CHANNEL_ID = "control_watchdog_channel"
@@ -60,15 +65,59 @@ class ControlWatchdogService : Service() {
     override fun onDestroy() {
         running.set(false)
         worker?.interrupt()
+        runCatching { bgPool.shutdownNow() }
         super.onDestroy()
+    }
+
+    private fun triggerSntpSyncAsync() {
+        bgPool.execute {
+            val utc = runCatching { NativeEngine.querySntpUtc() }.getOrDefault(0L)
+            if (utc > 1_700_000_000L) {
+                latestNtpUtc.set(utc)
+            }
+        }
+    }
+
+    private fun triggerDueRemoteListSyncAsync() {
+        bgPool.execute {
+            runCatching {
+                val state = JSONObject(NativeEngine.stateJson(this))
+                val lists = state.optJSONArray("remote_lists") ?: return@execute
+                val nowSec = System.currentTimeMillis() / 1000L
+                for (i in 0 until lists.length()) {
+                    val item = lists.getJSONObject(i)
+                    if (!item.optBoolean("enabled", true)) continue
+                    val id = item.optString("id", "")
+                    val url = item.optString("url", "")
+                    if (id.isBlank() || url.isBlank()) continue
+                    val intervalHrs = item.optLong("sync_interval_hours", 24L).coerceAtLeast(1L)
+                    val lastSync = item.optLong("last_sync_utc", 0L)
+                    if (lastSync == 0L || (nowSec - lastSync) >= intervalHrs * 3600L) {
+                        val etag = item.optString("etag", "").ifBlank { null }
+                        RemoteListFetcher.fetchAndStage(this, id, url, etag)
+                    }
+                }
+            }
+        }
     }
 
     private fun loop() {
         NativeEngine.ensureInitialized(this)
+        triggerSntpSyncAsync()
         var tickCount = 0L
         while (running.get()) {
             try {
-                val tickStr = NativeEngine.tick(this)
+                // Re-sync SNTP off-thread every 20 minutes
+                if (tickCount > 0L && tickCount % 1200L == 0L) {
+                    triggerSntpSyncAsync()
+                }
+                // Check for due community list updates every 60 minutes (stages diff, never auto-activates)
+                if (tickCount > 0L && tickCount % 3600L == 0L) {
+                    triggerDueRemoteListSyncAsync()
+                }
+
+                val ntpArg = latestNtpUtc.getAndSet(0L)
+                val tickStr = NativeEngine.tick(this, foregroundPkg = null, ntpUtc = ntpArg)
                 val obj = JSONObject(tickStr)
                 val locked = obj.optBoolean("is_locked", false)
                 val hardcore = obj.optBoolean("hardcore_active", false)
@@ -90,7 +139,7 @@ class ControlWatchdogService : Service() {
                 )
 
                 if (locked && blockedPkgs.isNotEmpty()) {
-                    // Sweep any already-open / background-running blocked apps (e.g. YouTube)
+                    // Sweep any already-open / background-running blocked apps (silent for background apps)
                     ControlAccessibilityService.triggerBackgroundSweep(
                         packages = blockedPkgs,
                         returnToControl = false,
@@ -106,14 +155,25 @@ class ControlWatchdogService : Service() {
                     ControlAccessibilityService.resetEnforcedPackages()
                 }
 
+                // Start/stop local DNS VPN cleanly with lock state
                 if (locked && hasDomains && !ControlVpnService.isRunning) {
-                    // Only auto-start VPN if permission was already granted or Device Owner is active
                     if (DeviceOwnerController.isDeviceOwner(this) || VpnService.prepare(this) == null) {
                         val vpnIntent = Intent(this, ControlVpnService::class.java).apply {
                             action = ControlVpnService.ACTION_START
                         }
-                        runCatching { startService(vpnIntent) }
+                        runCatching {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                startForegroundService(vpnIntent)
+                            } else {
+                                startService(vpnIntent)
+                            }
+                        }
                     }
+                } else if ((!locked || !hasDomains) && ControlVpnService.isRunning) {
+                    val stopIntent = Intent(this, ControlVpnService::class.java).apply {
+                        action = ControlVpnService.ACTION_STOP
+                    }
+                    runCatching { startService(stopIntent) }
                 }
                 tickCount++
             } catch (_: Exception) {

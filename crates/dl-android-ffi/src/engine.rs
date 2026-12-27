@@ -17,7 +17,9 @@ use uuid::Uuid;
 use crate::packet::{
     build_dns_nxdomain_response, domain_matches_blocklist, parse_dns_query_domain,
 };
-use crate::protected::{is_protected_package, is_settings_tamper_screen, url_or_text_blocked};
+use crate::protected::{
+    is_doh_bootstrap_domain, is_protected_package, is_settings_tamper_screen, url_or_text_blocked,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AndroidTickResult {
@@ -123,6 +125,7 @@ enum AndroidCommand {
     RejectRemoteList {
         id: Uuid,
     },
+    RequestUninstall,
 }
 
 pub struct AndroidEngine {
@@ -139,7 +142,12 @@ pub struct AndroidEngine {
 }
 
 impl AndroidEngine {
-    pub fn new(data_dir: &Path, device_salt: &str, uptime_ms: u64) -> Result<Self, String> {
+    pub fn new(
+        data_dir: &Path,
+        device_salt: &str,
+        uptime_ms: u64,
+        boot_count: u64,
+    ) -> Result<Self, String> {
         let salt = if device_salt.trim().is_empty() {
             "android-device"
         } else {
@@ -152,13 +160,19 @@ impl AndroidEngine {
             .load(now_utc)
             .map_err(|e| format!("Failed loading state: {}", e))?;
 
-        let wall_ms = Utc::now().timestamp_millis().max(0) as u64;
-        let boot_id = wall_ms.saturating_sub(uptime_ms) / 10_000;
+        let boot_id = if boot_count > 0 {
+            boot_count
+        } else {
+            let wall_ms = Utc::now().timestamp_millis().max(0) as u64;
+            wall_ms.saturating_sub(uptime_ms) / 10_000
+        };
         let reading =
             ClockGuard::evaluate(&mut state.clock_state, now_utc, uptime_ms, boot_id, None);
         if let Some(msg) = reading.tamper_event {
             state.push_audit(reading.effective_utc, AuditKind::ClockTamper, msg);
         }
+        tick_instant_locks(&mut state, reading.verified_elapsed_secs);
+        let _ = prune_expired_instant_locks(&mut state, reading.effective_utc);
 
         let remote_cache = RemoteListCache::new(data_dir)
             .map_err(|e| format!("Failed opening remote list cache: {}", e))?;
@@ -189,11 +203,30 @@ impl AndroidEngine {
         Ok(eng)
     }
 
+    /// Updates timezone offset ONLY while unlocked so changing device timezone cannot
+    /// shift local time outside active Work Hours schedules.
     pub fn set_tz_offset_secs(&mut self, offset_secs: i32) {
+        if self.snapshot.is_locked {
+            return;
+        }
         self.tz_offset_secs = offset_secs.clamp(-43_200, 50_400);
         let ctx = self.local_time_ctx();
         self.snapshot =
             evaluate_with_remote(&self.state, self.effective_utc, &ctx, &self.remote_entries);
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.snapshot.is_locked
+    }
+
+    pub fn has_web_rules(&self) -> bool {
+        self.snapshot.is_locked
+            && (!self.snapshot.blocked_domains.is_empty()
+                || !self.snapshot.blocked_keywords.is_empty())
+    }
+
+    pub fn can_uninstall(&self) -> bool {
+        !self.snapshot.is_locked
     }
 
     fn local_time_ctx(&self) -> LocalTimeContext {
@@ -315,13 +348,15 @@ impl AndroidEngine {
     }
 
     /// Inspects a raw UDP/53 DNS query payload. Returns `Some(nxdomain_bytes)` if locked
-    /// and the queried domain is blocked; `None` if the query should be forwarded upstream.
+    /// and the queried domain is blocked OR is a public DoH/DoT bootstrap domain.
     pub fn inspect_dns_query(&self, query: &[u8]) -> Option<Vec<u8>> {
         if !self.snapshot.is_locked || self.snapshot.blocked_domains.is_empty() {
             return None;
         }
         let domain = parse_dns_query_domain(query)?;
-        if domain_matches_blocklist(&domain, &self.snapshot.blocked_domains) {
+        if domain_matches_blocklist(&domain, &self.snapshot.blocked_domains)
+            || is_doh_bootstrap_domain(&domain)
+        {
             build_dns_nxdomain_response(query)
         } else {
             None
@@ -335,10 +370,21 @@ impl AndroidEngine {
             .iter()
             .filter(|r| r.pending_update.is_some())
             .count();
+        let max_remaining_secs = self
+            .state
+            .instant_locks
+            .iter()
+            .filter(|l| !l.indefinite)
+            .map(|l| l.remaining_secs)
+            .max()
+            .unwrap_or(0);
         serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
             "platform": "android",
             "is_locked": self.snapshot.is_locked,
+            "has_indefinite_lock": self.snapshot.has_indefinite_lock,
+            "has_web_rules": self.has_web_rules(),
+            "max_remaining_secs": max_remaining_secs,
             "effective_utc": self.effective_utc,
             "clock_tampered": self.state.clock_state.tamper_detected,
             "hardcore_active": self.snapshot.hardcore_active,
@@ -526,6 +572,7 @@ impl AndroidEngine {
             AndroidCommand::UpdateHardcore { settings } => {
                 StateCommand::UpdateHardcoreDefaults(settings)
             }
+            AndroidCommand::RequestUninstall => StateCommand::RequestUninstall,
             AndroidCommand::ApproveRemoteList { .. } | AndroidCommand::RejectRemoteList { .. } => {
                 unreachable!()
             }

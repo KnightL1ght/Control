@@ -17,6 +17,7 @@
         android:directBootAware="true"
         android:icon="@mipmap/ic_launcher"
         android:label="Control"
+        android:manageSpaceActivity=".ui.MainActivity"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Control">
@@ -67,7 +68,11 @@
         <service
             android:name=".vpn.ControlVpnService"
             android:exported="true"
+            android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local DNS filtering during active Control lockouts" />
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>

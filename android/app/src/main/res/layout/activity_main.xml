@@ -48,6 +48,16 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/tvCountdown"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textColor="@color/accent_amber"
+                android:textSize="24sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <TextView
                 android:id="@+id/tvLockDetails"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -134,6 +144,14 @@
                     android:layout_weight="1"
                     android:text="Local VPN" />
             </LinearLayout>
+
+            <Button
+                android:id="@+id/btnRelinquishDeviceOwner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Relinquish Device Owner (Allow Uninstall)"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- Start Instant Lock Card -->
@@ -513,28 +531,14 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:text="Subscribe &amp; Fetch" />
-
-                <Space
-                    android:layout_width="8dp"
-                    android:layout_height="1dp" />
-
-                <Button
-                    android:id="@+id/btnApprovePending"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Approve Pending"
-                    android:visibility="gone" />
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/tvRemoteLists"
+            <LinearLayout
+                android:id="@+id/llRemoteLists"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="No community lists subscribed."
-                android:textColor="@color/muted_text"
-                android:textSize="12sp" />
+                android:layout_marginTop="8dp"
+                android:orientation="vertical" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

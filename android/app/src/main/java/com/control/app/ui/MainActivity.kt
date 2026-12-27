@@ -8,12 +8,14 @@ import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -39,6 +41,7 @@ import com.control.app.vpn.ControlVpnService
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -51,13 +54,16 @@ class MainActivity : AppCompatActivity() {
     private val selectedPackages = linkedSetOf<String>()
     private val selectedSchedulePackages = linkedSetOf<String>()
     private val packageLabels = mutableMapOf<String, String>()
-    private val iconCache = mutableMapOf<String, Drawable>()
+    private val iconCache = LruCache<String, Drawable>(80)
+    private val bgExecutor = Executors.newSingleThreadExecutor()
     private var selectedScheduleDays: Int = 0b0001_1111 // Mon-Fri default
     private var scheduleStartMinute: Int = 9 * 60 // 09:00
     private var scheduleEndMinute: Int = 17 * 60 // 17:00
     private var activeLockId: String? = null
-    private var pendingListId: String? = null
     private var lastSchedulesFingerprint: String = ""
+    private var lastRemoteListsFingerprint: String = ""
+    private var cachedState: JSONObject? = null
+    private var stateRefreshCounter: Int = 0
     private val uiHandler = Handler(Looper.getMainLooper())
 
     private val vpnPermissionLauncher = registerForActivityResult(
@@ -72,7 +78,8 @@ class MainActivity : AppCompatActivity() {
 
     private val refreshRunnable = object : Runnable {
         override fun run() {
-            refreshUi()
+            refreshUi(forceStateReload = (stateRefreshCounter % 5 == 0))
+            stateRefreshCounter++
             uiHandler.postDelayed(this, 1000L)
         }
     }
@@ -97,6 +104,9 @@ class MainActivity : AppCompatActivity() {
                 startLocalVpn()
             }
         }
+        findViewById<Button>(R.id.btnRelinquishDeviceOwner).setOnClickListener {
+            confirmRelinquishDeviceOwner()
+        }
         findViewById<Button>(R.id.btnPickApps).setOnClickListener {
             openSearchableAppPicker(selectedPackages) { updateSelectedAppsLabel() }
         }
@@ -115,12 +125,22 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnPromoteIndefinite).setOnClickListener {
             val id = activeLockId ?: return@setOnClickListener
-            val cmd = JSONObject()
-                .put("cmd", "extend_instant_lock")
-                .put("id", id)
-                .put("make_indefinite", true)
-                .toString()
-            handleCmdResult(NativeEngine.applyCommand(this, cmd), "Promoted to ∞ Indefinite")
+            AlertDialog.Builder(this)
+                .setTitle("Promote to ∞ Indefinite?")
+                .setMessage(
+                    "An indefinite lock NEVER expires automatically and cannot be cancelled or weakened.\n\n" +
+                        "Only confirm if you are 100% sure your blocked apps & websites won't lock you out of essential tools."
+                )
+                .setPositiveButton("Make Indefinite") { _, _ ->
+                    val cmd = JSONObject()
+                        .put("cmd", "extend_instant_lock")
+                        .put("id", id)
+                        .put("make_indefinite", true)
+                        .toString()
+                    handleCmdResult(NativeEngine.applyCommand(this, cmd), "Promoted to ∞ Indefinite")
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
         }
         findViewById<Button>(R.id.btnAddException).setOnClickListener {
             val et = findViewById<EditText>(R.id.etExceptionWord)
@@ -138,26 +158,24 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnAddRemoteList).setOnClickListener {
             subscribeAndFetchRemoteList()
         }
-        findViewById<Button>(R.id.btnApprovePending).setOnClickListener {
-            val id = pendingListId ?: return@setOnClickListener
-            val cmd = JSONObject()
-                .put("cmd", "approve_remote_list")
-                .put("id", id)
-                .toString()
-            handleCmdResult(NativeEngine.applyCommand(this, cmd), "Approved pending community list")
-        }
 
-        refreshUi()
+        refreshUi(forceStateReload = true)
     }
 
     override fun onResume() {
         super.onResume()
+        stateRefreshCounter = 0
         uiHandler.post(refreshRunnable)
     }
 
     override fun onPause() {
         uiHandler.removeCallbacks(refreshRunnable)
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        runCatching { bgExecutor.shutdownNow() }
+        super.onDestroy()
     }
 
     private fun openPrivacyPolicy() {
@@ -168,13 +186,33 @@ class MainActivity : AppCompatActivity() {
         runCatching { startActivity(intent) }
     }
 
+    private fun confirmRelinquishDeviceOwner() {
+        AlertDialog.Builder(this)
+            .setTitle("Relinquish Device Owner?")
+            .setMessage(
+                "This clears Control's Device Owner privilege so you can uninstall Control normally. " +
+                    "Only allowed while no lockout is active."
+            )
+            .setPositiveButton("Relinquish") { _, _ ->
+                val ok = DeviceOwnerController.relinquishDeviceOwner(this)
+                if (ok) {
+                    toast("Device Owner relinquished — you can now uninstall Control")
+                } else {
+                    toast("Denied: cannot relinquish while locked")
+                }
+                refreshUi(forceStateReload = true)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     /**
      * Google Play Accessibility API Policy requires a clear Prominent Disclosure before
      * sending the user to Android Accessibility Settings.
      */
     private fun showAccessibilityProminentDisclosure() {
         val msg = "Control uses Android's AccessibilityService API exclusively to:\n\n" +
-            "• Detect when a user-blocked app is opened so Control can return you to Home.\n" +
+            "• Detect when a user-blocked app is opened so Control can stop it and return you to Home.\n" +
             "• Read the active browser address bar URL/title to enforce your blocked websites, keywords, and keyword exceptions.\n" +
             "• Prevent disabling Control in Android Settings while an active lockout timer is running.\n\n" +
             "100% On-Device Privacy: Control never collects, logs, sells, or transmits your browsing history, screen content, or app usage off your device."
@@ -196,7 +234,13 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, ControlVpnService::class.java).apply {
             action = ControlVpnService.ACTION_START
         }
-        startService(intent)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        }
         toast("Local DNS/SNI VPN Filter started")
     }
 
@@ -231,18 +275,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun subscribeAndFetchRemoteList() {
         val et = findViewById<EditText>(R.id.etRemoteUrl)
-        val url = et.text.toString().trim()
+        val rawInput = et.text.toString().trim()
+        val url = RemoteListFetcher.normalizeGithubUrl(rawInput)
         if (!url.startsWith("https://")) {
             toast("Enter a valid https:// GitHub list URL")
             return
         }
         val id = UUID.randomUUID().toString()
+        // Default always_on=false so subscribing never permanently bricks the device;
+        // list applies during active lockouts/schedules and requires manual diff approval.
         val sub = JSONObject()
             .put("id", id)
             .put("name", url.substringAfterLast('/').ifBlank { "Community List" })
             .put("url", url)
             .put("enabled", true)
-            .put("always_on", true)
+            .put("always_on", false)
             .put("sync_interval_hours", 6)
         val cmd = JSONObject()
             .put("cmd", "upsert_remote_list")
@@ -252,12 +299,52 @@ class MainActivity : AppCompatActivity() {
         if (!handleCmdResult(res, "Subscribed — fetching diff preview...")) return
         et.setText("")
 
-        Thread {
+        bgExecutor.execute {
             val stageRes = RemoteListFetcher.fetchAndStage(this, id, url)
             runOnUiThread {
-                handleCmdResult(stageRes, "Staged update ready for manual approval")
+                handleCmdResult(stageRes, "Staged update ready for review")
             }
-        }.start()
+        }
+    }
+
+    private fun showPendingDiffDialog(listObj: JSONObject) {
+        val id = listObj.optString("id")
+        val name = listObj.optString("name", "Community List")
+        val pending = listObj.optJSONObject("pending_update") ?: return
+        val addedDom = pending.optInt("added_domains_count", 0)
+        val addedKw = pending.optInt("added_keywords_count", 0)
+        val totalDom = pending.optInt("domain_count", 0)
+        val skipped = pending.optInt("skipped_protected", 0)
+        val samplesArr = pending.optJSONArray("sample_added_domains")
+        val samples = mutableListOf<String>()
+        if (samplesArr != null) {
+            for (i in 0 until minOf(samplesArr.length(), 10)) {
+                samples.add("• ${samplesArr.getString(i)}")
+            }
+        }
+        val msg = buildString {
+            append("List: $name\n")
+            append("Total domains: $totalDom (+$addedDom added, +$addedKw keywords)\n")
+            append("Protected OS/banking domains auto-stripped: $skipped\n")
+            if (samples.isNotEmpty()) {
+                append("\nSample additions:\n")
+                append(samples.joinToString("\n"))
+            }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Review Pending List Update")
+            .setMessage(msg)
+            .setPositiveButton("Approve") { _, _ ->
+                val cmd = JSONObject().put("cmd", "approve_remote_list").put("id", id).toString()
+                handleCmdResult(NativeEngine.applyCommand(this, cmd), "Approved '$name'")
+            }
+            .setNegativeButton("Reject") { _, _ ->
+                val cmd = JSONObject().put("cmd", "reject_remote_list").put("id", id).toString()
+                handleCmdResult(NativeEngine.applyCommand(this, cmd), "Rejected pending update")
+            }
+            .setNeutralButton("Close", null)
+            .show()
     }
 
     private fun setupScheduleControls() {
@@ -328,14 +415,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshTimeButtons() {
+        val overnight = if (scheduleEndMinute < scheduleStartMinute) " (Overnight)" else ""
         findViewById<Button>(R.id.btnStartTime).text = "Start: ${formatMinute(scheduleStartMinute)}"
-        findViewById<Button>(R.id.btnEndTime).text = "End: ${formatMinute(scheduleEndMinute)}"
+        findViewById<Button>(R.id.btnEndTime).text = "End: ${formatMinute(scheduleEndMinute)}$overnight"
     }
 
     private fun formatMinute(totalMin: Int): String {
         val h = (totalMin / 60).coerceIn(0, 23)
         val m = (totalMin % 60).coerceIn(0, 59)
         return String.format("%02d:%02d", h, m)
+    }
+
+    private fun formatCountdown(secs: Long): String {
+        val s = secs.coerceAtLeast(0L)
+        val h = s / 3600L
+        val m = (s % 3600L) / 60L
+        val rem = s % 60L
+        return String.format("%02d:%02d:%02d remaining", h, m, rem)
     }
 
     private fun formatDaysMask(mask: Int): String {
@@ -381,7 +477,7 @@ class MainActivity : AppCompatActivity() {
         val res = NativeEngine.applyCommand(this, cmd)
         if (handleCmdResult(res, "Saved schedule '$name'")) {
             lastSchedulesFingerprint = ""
-            refreshUi()
+            refreshUi(forceStateReload = true)
             val isLockedNow = runCatching { JSONObject(res).optBoolean("is_locked", false) }.getOrDefault(false)
             if (isLockedNow && selectedSchedulePackages.isNotEmpty()) {
                 ControlAccessibilityService.triggerBackgroundSweep(
@@ -416,19 +512,19 @@ class MainActivity : AppCompatActivity() {
             val pkg = ri.activityInfo?.packageName ?: continue
             if (pkg in excluded || byPkg.containsKey(pkg)) continue
             val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
-            packageLabels[pkg] = label
+            synchronized(packageLabels) { packageLabels[pkg] = label }
             byPkg[pkg] = AppEntry(label = label, packageName = pkg, resolveInfo = ri)
         }
         return byPkg.values.sortedBy { it.label.lowercase() }
     }
 
     private fun friendlyAppName(pkg: String): String {
-        packageLabels[pkg]?.let { return it }
+        synchronized(packageLabels) { packageLabels[pkg] }?.let { return it }
         return runCatching {
             val ai = packageManager.getApplicationInfo(pkg, 0)
             val lbl = packageManager.getApplicationLabel(ai).toString().trim()
             if (lbl.isNotBlank()) {
-                packageLabels[pkg] = lbl
+                synchronized(packageLabels) { packageLabels[pkg] = lbl }
                 lbl
             } else {
                 pkg
@@ -440,8 +536,6 @@ class MainActivity : AppCompatActivity() {
         targetSet: LinkedHashSet<String>,
         onUpdated: () -> Unit,
     ) {
-        val pm = packageManager
-        val allApps = queryLaunchableApps()
         val density = resources.displayMetrics.density
         val iconPx = (38 * density).toInt()
         val padH = (12 * density).toInt()
@@ -455,11 +549,17 @@ class MainActivity : AppCompatActivity() {
             hint = "Search apps (e.g. YouTube, Instagram)..."
             setSingleLine(true)
         }
+        val loadingLabel = TextView(this).apply {
+            text = "Loading installed apps..."
+            setPadding(padH, padV, padH, padV)
+        }
         val listView = ListView(this).apply {
             dividerHeight = 1
         }
 
-        val filtered = allApps.toMutableList()
+        val allApps = mutableListOf<AppEntry>()
+        val filtered = mutableListOf<AppEntry>()
+        val pm = packageManager
         val adapter = object : ArrayAdapter<AppEntry>(this, 0, filtered) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val entry = filtered[position]
@@ -494,8 +594,10 @@ class MainActivity : AppCompatActivity() {
                 val tv = row.findViewById<TextView>(android.R.id.text1)
                 val cb = row.findViewById<CheckBox>(android.R.id.checkbox)
 
-                val icon = iconCache.getOrPut(entry.packageName) {
-                    entry.resolveInfo.loadIcon(pm)
+                var icon = iconCache.get(entry.packageName)
+                if (icon == null) {
+                    icon = entry.resolveInfo.loadIcon(pm)
+                    if (icon != null) iconCache.put(entry.packageName, icon)
                 }
                 iv.setImageDrawable(icon)
                 tv.text = entry.label
@@ -512,27 +614,41 @@ class MainActivity : AppCompatActivity() {
             onUpdated()
         }
 
+        fun applyFilter() {
+            val q = searchBox.text?.toString()?.trim()?.lowercase().orEmpty()
+            filtered.clear()
+            filtered.addAll(allApps.filter { q.isEmpty() || it.label.lowercase().contains(q) })
+            adapter.notifyDataSetChanged()
+        }
+
         searchBox.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                val q = s?.toString()?.trim()?.lowercase().orEmpty()
-                filtered.clear()
-                filtered.addAll(
-                    allApps.filter { q.isEmpty() || it.label.lowercase().contains(q) }
-                )
-                adapter.notifyDataSetChanged()
+                applyFilter()
             }
             override fun afterTextChanged(s: Editable?) {}
         })
 
         container.addView(searchBox)
+        container.addView(loadingLabel)
         container.addView(listView)
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("Select Apps to Block")
             .setView(container)
             .setPositiveButton("Done", null)
             .show()
+
+        bgExecutor.execute {
+            val loaded = queryLaunchableApps()
+            runOnUiThread {
+                if (!dialog.isShowing) return@runOnUiThread
+                loadingLabel.visibility = View.GONE
+                allApps.clear()
+                allApps.addAll(loaded)
+                applyFilter()
+            }
+        }
     }
 
     private fun updateSelectedAppsLabel() {
@@ -555,12 +671,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshUi() {
+    private fun refreshUi(forceStateReload: Boolean = false) {
         val status = runCatching { JSONObject(NativeEngine.statusJson(this)) }.getOrNull() ?: return
-        val state = runCatching { JSONObject(NativeEngine.stateJson(this)) }.getOrNull()
+        if (forceStateReload || cachedState == null) {
+            cachedState = runCatching { JSONObject(NativeEngine.stateJson(this)) }.getOrNull()
+        }
+        val state = cachedState
 
         val locked = status.optBoolean("is_locked", false)
+        val hasIndefinite = status.optBoolean("has_indefinite_lock", false)
+        val maxRemSecs = status.optLong("max_remaining_secs", 0L)
+
         val tvStatus = findViewById<TextView>(R.id.tvLockStatus)
+        val tvCountdown = findViewById<TextView>(R.id.tvCountdown)
         val tvDetails = findViewById<TextView>(R.id.tvLockDetails)
         val llActions = findViewById<LinearLayout>(R.id.llActiveActions)
 
@@ -568,6 +691,17 @@ class MainActivity : AppCompatActivity() {
         tvStatus.setTextColor(
             ContextCompat.getColor(this, if (locked) R.color.danger_red else R.color.ok_green)
         )
+
+        if (locked) {
+            tvCountdown.visibility = View.VISIBLE
+            tvCountdown.text = when {
+                hasIndefinite -> "∞ Indefinite"
+                maxRemSecs > 0L -> formatCountdown(maxRemSecs)
+                else -> "Scheduled Lock Active"
+            }
+        } else {
+            tvCountdown.visibility = View.GONE
+        }
 
         val locks = status.optJSONArray("instant_locks")
         activeLockId = if (locks != null && locks.length() > 0) {
@@ -594,12 +728,15 @@ class MainActivity : AppCompatActivity() {
 
         renderSchedules(state?.optJSONArray("schedules"), activeNames.toSet())
 
-        // Health pillars
-        val dpc = if (DeviceOwnerController.isDeviceOwner(this)) "Active (Anti-Uninstall)" else "Not Provisioned (run ADB script)"
+        // Health pillars & Device Owner relinquish button
+        val isDpc = DeviceOwnerController.isDeviceOwner(this)
+        val dpc = if (isDpc) "Active (Anti-Uninstall)" else "Not Provisioned (optional ADB)"
         val acc = if (ControlAccessibilityService.isRunning) "Active" else "Disabled"
         val vpn = if (ControlVpnService.isRunning) "Active (DNS/SNI)" else "Stopped"
         findViewById<TextView>(R.id.tvHealth).text =
             "Device Owner: $dpc\nAccessibility Guard: $acc\nLocal VPN Filter: $vpn"
+        findViewById<Button>(R.id.btnRelinquishDeviceOwner).visibility =
+            if (isDpc && !locked) View.VISIBLE else View.GONE
 
         // Exceptions (disable add while locked)
         findViewById<EditText>(R.id.etExceptionWord).isEnabled = !locked
@@ -613,24 +750,106 @@ class MainActivity : AppCompatActivity() {
             if (exList.isEmpty()) "None" else exList.joinToString(", ")
 
         // Staged remote lists
-        pendingListId = null
-        val remoteArr = state?.optJSONArray("remote_lists")
-        val lines = mutableListOf<String>()
-        if (remoteArr != null) {
-            for (i in 0 until remoteArr.length()) {
-                val r = remoteArr.getJSONObject(i)
-                val pending = r.optJSONObject("pending_update")
-                if (pending != null && pendingListId == null) {
-                    pendingListId = r.optString("id")
-                }
-                val tag = if (pending != null) " [PENDING REVIEW]" else " [ACTIVE]"
-                lines.add("• ${r.optString("name")} (${r.optInt("domain_count")} domains)$tag")
+        renderRemoteLists(state?.optJSONArray("remote_lists"), locked)
+    }
+
+    private fun renderRemoteLists(remoteArr: JSONArray?, locked: Boolean) {
+        val fp = "${remoteArr?.toString().orEmpty()}|$locked"
+        if (fp == lastRemoteListsFingerprint) return
+        lastRemoteListsFingerprint = fp
+
+        val container = findViewById<LinearLayout>(R.id.llRemoteLists)
+        container.removeAllViews()
+        if (remoteArr == null || remoteArr.length() == 0) {
+            val empty = TextView(this).apply {
+                text = "No community lists subscribed."
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.muted_text))
+                textSize = 12f
             }
+            container.addView(empty)
+            return
         }
-        findViewById<TextView>(R.id.tvRemoteLists).text =
-            if (lines.isEmpty()) "No community lists subscribed." else lines.joinToString("\n")
-        findViewById<Button>(R.id.btnApprovePending).visibility =
-            if (pendingListId != null) View.VISIBLE else View.GONE
+
+        for (i in 0 until remoteArr.length()) {
+            val r = remoteArr.getJSONObject(i)
+            val id = r.optString("id")
+            val name = r.optString("name", "Community List")
+            val url = r.optString("url", "")
+            val etag = r.optString("etag", "").ifBlank { null }
+            val domCount = r.optInt("domain_count", 0)
+            val pending = r.optJSONObject("pending_update")
+
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.obsidian_bg))
+                setPadding(24, 18, 24, 18)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                lp.topMargin = 14
+                layoutParams = lp
+            }
+
+            val badge = if (pending != null) " [PENDING REVIEW]" else if (domCount > 0) " [ACTIVE]" else " [EMPTY]"
+            val info = TextView(this).apply {
+                text = "$name$badge\n$domCount domains"
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (pending != null) R.color.accent_amber else R.color.alabaster_text,
+                    )
+                )
+                textSize = 12f
+            }
+            card.addView(info)
+
+            val btnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                lp.topMargin = 8
+                layoutParams = lp
+            }
+
+            if (pending != null) {
+                val reviewBtn = Button(this).apply {
+                    text = "Review"
+                    setOnClickListener { showPendingDiffDialog(r) }
+                }
+                btnRow.addView(reviewBtn)
+            }
+
+            val syncBtn = Button(this).apply {
+                text = "Sync"
+                setOnClickListener {
+                    toast("Syncing '$name'...")
+                    bgExecutor.execute {
+                        val stageRes = RemoteListFetcher.fetchAndStage(this@MainActivity, id, url, etag)
+                        runOnUiThread {
+                            handleCmdResult(stageRes, "Synced '$name'")
+                        }
+                    }
+                }
+            }
+            btnRow.addView(syncBtn)
+
+            if (!locked) {
+                val delBtn = Button(this).apply {
+                    text = "Delete"
+                    setOnClickListener {
+                        val cmd = JSONObject().put("cmd", "delete_remote_list").put("id", id).toString()
+                        handleCmdResult(NativeEngine.applyCommand(this@MainActivity, cmd), "Deleted '$name'")
+                    }
+                }
+                btnRow.addView(delBtn)
+            }
+
+            card.addView(btnRow)
+            container.addView(card)
+        }
     }
 
     private fun renderSchedules(schedules: JSONArray?, activeNames: Set<String>) {
@@ -660,7 +879,10 @@ class MainActivity : AppCompatActivity() {
                 "All day"
             } else if (wins != null && wins.length() > 0) {
                 val w = wins.getJSONObject(0)
-                "${formatMinute(w.optInt("start_minute"))} – ${formatMinute(w.optInt("end_minute"))}"
+                val sm = w.optInt("start_minute")
+                val em = w.optInt("end_minute")
+                val ov = if (em < sm) " • Overnight" else ""
+                "${formatMinute(sm)} – ${formatMinute(em)}$ov"
             } else {
                 "24/7"
             }
@@ -704,7 +926,7 @@ class MainActivity : AppCompatActivity() {
                         .toString()
                     if (handleCmdResult(NativeEngine.applyCommand(this@MainActivity, cmd), "Deleted '$name'")) {
                         lastSchedulesFingerprint = ""
-                        refreshUi()
+                        refreshUi(forceStateReload = true)
                     }
                 }
             }
@@ -720,7 +942,9 @@ class MainActivity : AppCompatActivity() {
         val ok = obj?.optBoolean("ok", false) == true
         if (ok) {
             toast(okMsg)
-            refreshUi()
+            lastSchedulesFingerprint = ""
+            lastRemoteListsFingerprint = ""
+            refreshUi(forceStateReload = true)
         } else {
             toast(obj?.optString("error").orEmpty().ifBlank { "Action denied" })
         }

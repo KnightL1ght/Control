@@ -1,4 +1,4 @@
-use chrono::{Local, Utc};
+use chrono::{DateTime, FixedOffset, Local, Utc};
 use dl_core::{
     apply_mutation, compute_list_sha256, compute_pending_diff, evaluate_with_remote,
     merge_monotonic_union, parse_community_list_safe, prune_expired_instant_locks,
@@ -34,6 +34,7 @@ pub struct DaemonRuntime {
     pub last_ntp_utc: Option<i64>,
     pub is_locked_flag: Arc<AtomicBool>,
     pub last_warnings: Vec<String>,
+    pub local_tz_offset_secs: i32,
 }
 
 impl DaemonRuntime {
@@ -58,6 +59,8 @@ impl DaemonRuntime {
         if let Some(msg) = reading.tamper_event {
             state.push_audit(reading.effective_utc, AuditKind::ClockTamper, msg);
         }
+        tick_instant_locks(&mut state, reading.verified_elapsed_secs);
+        let _ = prune_expired_instant_locks(&mut state, reading.effective_utc);
 
         let remote_cache = RemoteListCache::new(data_dir)?;
         let mut remote_entries = BTreeMap::new();
@@ -67,7 +70,8 @@ impl DaemonRuntime {
             }
         }
 
-        let ctx = local_time_ctx();
+        let local_tz_offset_secs = Local::now().offset().local_minus_utc();
+        let ctx = local_time_ctx_from_utc(reading.effective_utc, local_tz_offset_secs);
         let snapshot = evaluate_with_remote(&state, reading.effective_utc, &ctx, &remote_entries);
         is_locked_flag.store(snapshot.is_locked, Ordering::SeqCst);
 
@@ -85,6 +89,7 @@ impl DaemonRuntime {
             last_ntp_utc: None,
             is_locked_flag,
             last_warnings: Vec::new(),
+            local_tz_offset_secs,
         };
         let _ = rt.persist_now();
         Ok(rt)
@@ -125,9 +130,9 @@ impl DaemonRuntime {
         let expired = prune_expired_instant_locks(&mut self.state, self.effective_utc);
         let had_expiry = !expired.is_empty();
 
-        // Update daily usage counters
+        // Update daily usage counters using ClockGuard effective_utc + pinned timezone offset
         let running = self.backend.running_processes();
-        let local_day = Local::now().format("%Y-%m-%d").to_string();
+        let local_day = local_day_from_utc(self.effective_utc, self.local_tz_offset_secs);
         UsageTracker::tick(
             &mut self.state,
             &local_day,
@@ -137,7 +142,7 @@ impl DaemonRuntime {
             self.effective_utc,
         );
 
-        let ctx = local_time_ctx();
+        let ctx = local_time_ctx_from_utc(self.effective_utc, self.local_tz_offset_secs);
         let prev_locked = self.snapshot.is_locked;
         self.snapshot =
             evaluate_with_remote(&self.state, self.effective_utc, &ctx, &self.remote_entries);
@@ -181,7 +186,7 @@ impl DaemonRuntime {
             StateCommand::DeleteRemoteList(id) => Some(*id),
             _ => None,
         };
-        let ctx = local_time_ctx();
+        let ctx = local_time_ctx_from_utc(self.effective_utc, self.local_tz_offset_secs);
         self.snapshot =
             evaluate_with_remote(&self.state, self.effective_utc, &ctx, &self.remote_entries);
 
@@ -377,7 +382,7 @@ impl DaemonRuntime {
             format!("Approved update for '{}' ({} domains, {} keywords)", name, dom_c, kw_c),
         );
 
-        let ctx = local_time_ctx();
+        let ctx = local_time_ctx_from_utc(self.effective_utc, self.local_tz_offset_secs);
         self.snapshot = evaluate_with_remote(
             &self.state,
             self.effective_utc,
@@ -438,7 +443,7 @@ impl DaemonRuntime {
             AuditKind::SystemEvent,
             "[DEV-BYPASS] Forced unlock executed",
         );
-        let ctx = local_time_ctx();
+        let ctx = local_time_ctx_from_utc(self.effective_utc, self.local_tz_offset_secs);
         self.snapshot =
             evaluate_with_remote(&self.state, self.effective_utc, &ctx, &self.remote_entries);
         self.is_locked_flag.store(false, Ordering::SeqCst);
@@ -689,8 +694,24 @@ pub fn spawn_enforcement_loop(
     })
 }
 
-fn local_time_ctx() -> LocalTimeContext {
-    LocalTimeContext::from_naive(Local::now().naive_local())
+fn local_time_ctx_from_utc(utc_secs: i64, tz_offset_secs: i32) -> LocalTimeContext {
+    let offset = FixedOffset::east_opt(tz_offset_secs)
+        .unwrap_or_else(|| FixedOffset::east_opt(0).expect("utc"));
+    let dt = DateTime::<Utc>::from_timestamp(utc_secs, 0)
+        .unwrap_or_else(Utc::now)
+        .with_timezone(&offset)
+        .naive_local();
+    LocalTimeContext::from_naive(dt)
+}
+
+fn local_day_from_utc(utc_secs: i64, tz_offset_secs: i32) -> String {
+    let offset = FixedOffset::east_opt(tz_offset_secs)
+        .unwrap_or_else(|| FixedOffset::east_opt(0).expect("utc"));
+    DateTime::<Utc>::from_timestamp(utc_secs, 0)
+        .unwrap_or_else(Utc::now)
+        .with_timezone(&offset)
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 fn current_monotonic_ms() -> u64 {

@@ -1,7 +1,8 @@
 use dl_android_ffi::ffi::{
-    control_engine_apply_command, control_engine_check_domain, control_engine_check_package,
-    control_engine_check_settings_tamper, control_engine_check_url, control_engine_free,
-    control_engine_inspect_dns, control_engine_new, control_engine_stage_remote_list,
+    control_engine_apply_command, control_engine_can_uninstall, control_engine_check_domain,
+    control_engine_check_package, control_engine_check_settings_tamper, control_engine_check_url,
+    control_engine_free, control_engine_has_web_rules, control_engine_inspect_dns,
+    control_engine_is_locked, control_engine_new, control_engine_stage_remote_list,
     control_engine_status_json, control_engine_tick, control_extract_tls_sni,
     control_is_blocked_doh_ipv4, control_string_free,
 };
@@ -152,7 +153,7 @@ fn android_engine_and_c_ffi_roundtrip() {
     let salt_c = CString::new("pixel-test-salt").unwrap();
 
     unsafe {
-        let eng = control_engine_new(dir_c.as_ptr(), salt_c.as_ptr(), 10_000);
+        let eng = control_engine_new(dir_c.as_ptr(), salt_c.as_ptr(), 10_000, 1);
         assert!(!eng.is_null());
 
         // 1. Add keyword exception before locking
@@ -274,7 +275,7 @@ fn android_engine_and_c_ffi_roundtrip() {
     }
 
     // Also verify AndroidEngine::new reloads persisted HMAC state cleanly
-    let eng2 = AndroidEngine::new(&dir, "pixel-test-salt", 16_000).expect("reload");
+    let eng2 = AndroidEngine::new(&dir, "pixel-test-salt", 16_000, 1).expect("reload");
     assert!(eng2.snapshot.is_locked);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -282,7 +283,7 @@ fn android_engine_and_c_ffi_roundtrip() {
 #[test]
 fn android_engine_save_schedule_days_and_time_window() {
     let dir = std::env::temp_dir().join(format!("control_android_sched_{}", Uuid::new_v4()));
-    let mut eng = AndroidEngine::new(&dir, "sched-salt", 5_000).expect("init");
+    let mut eng = AndroidEngine::new(&dir, "sched-salt", 5_000, 1).expect("init");
     eng.set_tz_offset_secs(7200); // UTC+2
 
     // Save a Mon-Fri 09:00-17:00 schedule (all 7 days mask=127, 00:00-23:59 so it is active right now)
@@ -319,6 +320,90 @@ fn android_engine_save_schedule_days_and_time_window() {
     })
     .to_string();
     assert!(eng.apply_command_json(&bad_cmd).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_cesu8_emoji_doh_bootstrap_tz_lock_and_proxy_urls() {
+    // 1. Settings is always protected from self-brick
+    assert!(is_protected_package("com.android.settings"));
+
+    // 2. Double-encoded & proxy URL evasion resistance
+    let domains = BTreeSet::from(["reddit.com".to_string()]);
+    let keywords = BTreeSet::from(["porn".to_string()]);
+    let exceptions = BTreeSet::from(["spornic".to_string()]);
+    assert!(url_or_text_blocked(
+        "https://google.com/search?q=%2570orn",
+        &domains,
+        &keywords,
+        &exceptions
+    )
+    .is_some());
+    assert!(url_or_text_blocked(
+        "https://translate.google.com/translate?u=https://www.reddit.com/r/all",
+        &domains,
+        &keywords,
+        &exceptions
+    )
+    .is_some());
+    assert!(url_or_text_blocked(
+        "https://www.google.com/amp/s/reddit.com/r/all",
+        &domains,
+        &keywords,
+        &exceptions
+    )
+    .is_some());
+
+    // 3. FFI CESU-8 emoji decoding + DoH bootstrap NXDOMAIN + fast flags + TZ immutability
+    let dir = std::env::temp_dir().join(format!("control_android_audit_{}", Uuid::new_v4()));
+    let dir_c = CString::new(dir.to_string_lossy().as_ref()).unwrap();
+    let salt_c = CString::new("audit-salt").unwrap();
+
+    unsafe {
+        let eng = control_engine_new(dir_c.as_ptr(), salt_c.as_ptr(), 10_000, 3);
+        assert!(!eng.is_null());
+        assert!(!control_engine_is_locked(eng));
+        assert!(!control_engine_has_web_rules(eng));
+        assert!(control_engine_can_uninstall(eng));
+
+        let start = CString::new(
+            r#"{"cmd":"start_instant_lock","name":"Audit","duration_minutes":10,"apps":[],"domains":["reddit.com"],"keywords":["porn"],"hardcore":true}"#,
+        )
+        .unwrap();
+        let r = control_engine_apply_command(eng, start.as_ptr());
+        control_string_free(r);
+
+        assert!(control_engine_is_locked(eng));
+        assert!(control_engine_has_web_rules(eng));
+        assert!(!control_engine_can_uninstall(eng));
+
+        // JNI Modified UTF-8 (CESU-8) 6-byte emoji surrogate pair for U+1F525 (fire) + " porn"
+        let cesu8_bytes: &[u8] = b"\xED\xA0\xBD\xED\xB4\xA5 porn\0";
+        let hit = control_engine_check_url(eng, cesu8_bytes.as_ptr() as *const std::os::raw::c_char);
+        assert!(!hit.is_null(), "CESU-8 emoji text must decode and match keyword");
+        control_string_free(hit);
+
+        // DoH bootstrap domain must be blocked with NXDOMAIN when web rules are active
+        let q_doh = build_sample_dns_query("dns.google", [0x42, 0x24]);
+        let mut out_buf = [0u8; 512];
+        let n = control_engine_inspect_dns(
+            eng,
+            q_doh.as_ptr(),
+            q_doh.len(),
+            out_buf.as_mut_ptr(),
+            out_buf.len(),
+        );
+        assert_eq!(n, q_doh.len(), "DoH bootstrap domain must receive NXDOMAIN");
+
+        control_engine_free(eng);
+    }
+
+    // 4. Timezone offset cannot be changed while locked
+    let mut eng2 = AndroidEngine::new(&dir, "audit-salt", 12_000, 3).expect("reload");
+    let before_tz = eng2.tz_offset_secs;
+    eng2.set_tz_offset_secs(before_tz + 36000);
+    assert_eq!(eng2.tz_offset_secs, before_tz);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

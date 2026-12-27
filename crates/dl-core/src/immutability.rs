@@ -516,6 +516,11 @@ pub fn apply_mutation(
                         "Cannot disable usage limit while locked".into(),
                     ));
                 }
+                if existing.lock_remainder_of_day && !updated.lock_remainder_of_day {
+                    return Err(MutationError::LockedImmutable(
+                        "Cannot disable lock_remainder_of_day while locked".into(),
+                    ));
+                }
                 if updated.daily_limit_secs > existing.daily_limit_secs {
                     return Err(MutationError::LockedImmutable(
                         "Cannot increase daily usage limit while locked".into(),
@@ -605,7 +610,7 @@ pub fn apply_mutation(
                 .ok_or_else(|| MutationError::NotFound("Community list not found".into()))?;
             let existing = &state.remote_lists[idx];
             let list_locked = config_locked
-                || (existing.enabled && existing.always_on)
+                || (existing.enabled && existing.always_on && existing.content_sha256.is_some())
                 || snapshot.active_remote_list_ids.contains(&existing.id);
 
             if list_locked {
@@ -631,6 +636,15 @@ pub fn apply_mutation(
                 }
             }
 
+            // Preserve internal sync metadata so callers cannot tamper with SHA-256 or counts
+            updated.content_sha256 = existing.content_sha256.clone();
+            updated.domain_count = existing.domain_count;
+            updated.keyword_count = existing.keyword_count;
+            updated.etag = existing.etag.clone();
+            updated.last_sync_utc = existing.last_sync_utc;
+            updated.last_error = existing.last_error.clone();
+            updated.pending_update = existing.pending_update.clone();
+
             let name = updated.name.clone();
             state.remote_lists[idx] = updated;
             state.push_audit(
@@ -645,7 +659,7 @@ pub fn apply_mutation(
             let existing_always_on = state
                 .remote_lists
                 .iter()
-                .any(|r| r.id == id && r.enabled && r.always_on);
+                .any(|r| r.id == id && r.enabled && r.always_on && r.content_sha256.is_some());
             if config_locked
                 || existing_always_on
                 || snapshot.active_remote_list_ids.contains(&id)

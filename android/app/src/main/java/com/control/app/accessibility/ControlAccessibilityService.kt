@@ -14,10 +14,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.provider.Telephony
+import android.telecom.TelecomManager
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import com.control.app.NativeEngine
 import com.control.app.admin.DeviceOwnerController
@@ -64,8 +67,26 @@ class ControlAccessibilityService : AccessibilityService() {
     private val sweptFriendlyNames = mutableListOf<String>()
     private var forceStopTimeoutRunnable: Runnable? = null
 
+    @Volatile
+    private var dynamicBrowserPackages: Set<String> = BROWSER_PACKAGES
+
+    @Volatile
+    private var dynamicProtectedPackages: Set<String> = emptySet()
+
+    @Volatile
+    private var lastDiscoveryRefreshMs: Long = 0L
+
     companion object {
         private const val TAG = "ControlAcc"
+
+        private val TAMPER_ACTIVITY_SUFFIXES = listOf(
+            "DeviceAdminAdd",
+            "DateTimeSettings",
+            "ZonePicker",
+            "VpnSettings",
+            "ToggleAccessibilityServicePreferenceFragment",
+            "UninstallerActivity",
+        )
 
         @Volatile
         var isRunning: Boolean = false
@@ -100,6 +121,7 @@ class ControlAccessibilityService : AccessibilityService() {
             "com.duckduckgo.mobile.android",
             "com.vivaldi.browser",
             "com.heytap.browser",
+            "com.google.android.googlequicksearchbox",
         )
 
         private val BROWSER_URL_BAR_IDS = listOf(
@@ -145,7 +167,50 @@ class ControlAccessibilityService : AccessibilityService() {
         isRunning = true
         instance = this
         NativeEngine.ensureInitialized(this)
+        refreshDynamicPackages(force = true)
         Log.i(TAG, "ControlAccessibilityService connected")
+    }
+
+    private fun refreshDynamicPackages(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastDiscoveryRefreshMs < 300_000L) return
+        lastDiscoveryRefreshMs = now
+
+        // Discover all installed browsers dynamically via https:// intent
+        val browsers = HashSet(BROWSER_PACKAGES)
+        runCatching {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+            val resolved = packageManager.queryIntentActivities(viewIntent, 0)
+            for (ri in resolved) {
+                ri.activityInfo?.packageName?.lowercase()?.takeIf { it.isNotBlank() }?.let {
+                    browsers.add(it)
+                }
+            }
+        }
+        dynamicBrowserPackages = browsers
+
+        // Dynamically protect active launcher, default dialer, default SMS, and enabled IMEs
+        val protectedSet = HashSet<String>()
+        runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            packageManager.resolveActivity(homeIntent, 0)?.activityInfo?.packageName?.lowercase()?.let {
+                protectedSet.add(it)
+            }
+        }
+        runCatching {
+            val tm = getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            tm?.defaultDialerPackage?.lowercase()?.let { protectedSet.add(it) }
+        }
+        runCatching {
+            Telephony.Sms.getDefaultSmsPackage(this)?.lowercase()?.let { protectedSet.add(it) }
+        }
+        runCatching {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.enabledInputMethodList?.forEach { imi ->
+                imi.packageName?.lowercase()?.let { protectedSet.add(it) }
+            }
+        }
+        dynamicProtectedPackages = protectedSet
     }
 
     override fun onDestroy() {
@@ -157,6 +222,10 @@ class ControlAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        // Zero-IPC unlocked fast path: do nothing when unlocked and not finishing a Force Stop
+        if (!NativeEngine.isLockedFast && forceStoppingPkg == null) return
+        refreshDynamicPackages(force = false)
+
         val pkg = event.packageName?.toString()?.trim()?.lowercase() ?: return
         if (pkg.isEmpty() || pkg == packageName) return
 
@@ -183,8 +252,8 @@ class ControlAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 1. Blocked foreground app check -> truly KILL the app (audio + PiP + Force Stop)
-        if (NativeEngine.checkPackage(this, pkg)) {
+        // 1. Blocked foreground app check -> truly KILL the app (skip dynamically protected OS/IME/launcher)
+        if (pkg !in dynamicProtectedPackages && NativeEngine.checkPackage(this, pkg)) {
             killAndBlockApp(pkg, resolveFriendlyName(pkg), isSweep = false)
             return
         }
@@ -192,25 +261,36 @@ class ControlAccessibilityService : AccessibilityService() {
         // 1b. Also check all active windows (catches YouTube PiP / split-screen floating windows!)
         for (w in windows) {
             val wPkg = w.root?.packageName?.toString()?.trim()?.lowercase() ?: continue
-            if (wPkg.isNotEmpty() && wPkg != packageName && NativeEngine.checkPackage(this, wPkg)) {
+            if (wPkg.isNotEmpty() && wPkg != packageName &&
+                wPkg !in dynamicProtectedPackages &&
+                NativeEngine.checkPackage(this, wPkg)
+            ) {
                 killAndBlockApp(wPkg, resolveFriendlyName(wPkg), isSweep = false)
                 return
             }
         }
 
-        val root = rootInActiveWindow ?: return
-
-        // 2. Settings / PackageInstaller tamper protection while locked
+        // 2. Settings / PackageInstaller tamper protection while locked (language-independent className + text)
         if (pkg.contains("settings") || pkg.contains("packageinstaller") || pkg.contains("securitycenter")) {
-            val text = collectSummaryText(root, 40)
-            if (NativeEngine.checkSettingsTamper(this, pkg, text)) {
+            val clsName = event.className?.toString().orEmpty()
+            if (TAMPER_ACTIVITY_SUFFIXES.any { clsName.endsWith(it) }) {
                 enforceAppBlock("Protected Control settings cannot be modified while locked.")
                 return
             }
+            val rootForSettings = rootInActiveWindow
+            if (rootForSettings != null) {
+                val text = collectSummaryText(rootForSettings, 40)
+                if (NativeEngine.checkSettingsTamper(this, pkg, text)) {
+                    enforceAppBlock("Protected Control settings cannot be modified while locked.")
+                    return
+                }
+            }
         }
 
+        val root = rootInActiveWindow ?: return
+
         // 3. Browser tab inspection (event title + URL bar + BFS WebView title/search/headings)
-        if (pkg in BROWSER_PACKAGES) {
+        if (pkg in dynamicBrowserPackages) {
             if (closingTabInProgress) return
             val candidates = collectBrowserCandidates(event, root)
             for (candidate in candidates) {
@@ -457,9 +537,11 @@ class ControlAccessibilityService : AccessibilityService() {
                 }
                 if (urlBar.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        urlBar.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                        val submitted = urlBar.performAction(
+                            AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+                        )
+                        if (submitted) return true
                     }
-                    return true
                 }
             }
         }
@@ -526,7 +608,23 @@ class ControlAccessibilityService : AccessibilityService() {
         // Device Owner already force-stops via OS-level setPackagesSuspended
         if (DeviceOwnerController.isDeviceOwner(this)) return
 
-        for (p in newlyBlocked) {
+        // Background schedule sweeps (!returnToControl) stay silent for non-visible apps so we
+        // don't hijack the screen when a schedule kicks in; only interactively Force-Stop if
+        // the user just started a lock manually (returnToControl=true) OR the app is visible now.
+        val visiblePkgs = buildSet {
+            rootInActiveWindow?.packageName?.toString()?.trim()?.lowercase()?.let { add(it) }
+            for (w in windows) {
+                w.root?.packageName?.toString()?.trim()?.lowercase()?.let { add(it) }
+            }
+        }
+        val toForceStop = if (returnToControl) {
+            newlyBlocked
+        } else {
+            newlyBlocked.filter { it in visiblePkgs }
+        }
+        if (toForceStop.isEmpty()) return
+
+        for (p in toForceStop) {
             val pair = p to resolveFriendlyName(p)
             if (pendingForceStopQueue.none { it.first == p } && forceStoppingPkg != p) {
                 pendingForceStopQueue.addLast(pair)
@@ -789,9 +887,8 @@ class ControlAccessibilityService : AccessibilityService() {
     }
 
     private fun showBlockedOverlay(reason: String) {
-        performGlobalAction(GLOBAL_ACTION_HOME)
         val intent = Intent(this, BlockedOverlayActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             putExtra(BlockedOverlayActivity.EXTRA_REASON, reason)
         }
         runCatching { startActivity(intent) }
